@@ -2169,6 +2169,27 @@ function activeSession(){
   }
   return { startDate: DB.term?.startDate || todayStr(0), weeks: DB.term?.weeks || 13 };
 }
+/* ---- Term calendar: total weeks vs. academic (weekly-marks) weeks ----
+   A term runs for DB.term.weeks in total (e.g. 15). Only the first DB.term.academicWeeks of them
+   (e.g. 12) carry weekly marks; the rest are exams & records weeks with no weekly marks.
+   Term settings saved before this change have no academicWeeks, so they fall back to "every week
+   is an academic week" - nothing changes until the IT admin saves the term setup again.
+   Vacation classes are always fully academic. */
+function academicWeeksOf(){
+  const total = activeSession().weeks;
+  if(DB.systemStatus==='vacation' && DB.vacation && DB.vacation.startDate) return total;
+  const a = Number(DB.term && DB.term.academicWeeks);
+  return (a>=1 && a<=total) ? Math.floor(a) : total;
+}
+function currentAcademicWeek(){ return Math.min(currentTermWeek(), academicWeeksOf()); }
+/* Friday of the last week of a term / of its academic part, worked out from the START DATE. */
+function termEndFridayOf(startDate, weeks){ return addDays(mondayOf(startDate), weeks*7 - 3); }
+/* Long date with the year, for report cards. */
+function fmtDateLong(s){
+  if(!s) return '';
+  const d = new Date(s+'T00:00:00');
+  return d.toLocaleDateString('en-GB', { weekday:'long', day:'numeric', month:'long', year:'numeric' });
+}
 /* Which System status ('term'/'vacation'/'inactive') was in effect on a given date, based on the
    history of status changes recorded in DB.statusLog. Used so that stretches where the admin had
    switched the system to Inactive (school closed between terms/vacations) never get flagged as
@@ -2229,8 +2250,8 @@ function schoolDaysSoFar(){
 /* The term is split into 4 roughly-equal blocks, one per CAT, so a subject teacher only ever sees
    the CAT that's "in season" this week rather than the whole term's worth of categories at once. */
 function activeCatIndex(){
-  const weeks = activeSession().weeks;
-  const wk = currentTermWeek();
+  const weeks = academicWeeksOf();
+  const wk = currentAcademicWeek();
   const blockSize = Math.max(1, Math.ceil(weeks/4));
   return Math.min(3, Math.floor((wk-1)/blockSize));
 }
@@ -2814,7 +2835,7 @@ function subjectBreakdown(classId, subj, studentId){
   if(!sub) return null;
   let sbaRaw = null, sbaMax = null, weeksEnteredOut = null, weeksTotalOut = null;
   if(sub.weeklyEnabled){
-    const weeks = activeSession().weeks;
+    const weeks = academicWeeksOf();
     let earned = 0, weeksEntered = 0;
     const weeklyRec = sub.weeklyScores[studentId] || {};
     for(let w=1; w<=weeks; w++){
@@ -2824,7 +2845,20 @@ function subjectBreakdown(classId, subj, studentId){
     // Only the weeks that actually have a mark count. A week with no mark is NOT treated as a 0 — the
     // class score is worked out from what has been entered, and once every week is entered the marks
     // make up the full 60 (then 50% of it goes to the report card as before).
-    if(weeksEntered>0){ sbaRaw = earned; sbaMax = weeksEntered * (sub.weeklyMax||10); }
+    // Once the academic weeks are over, a week with no mark counts as 0, so the weekly marks always
+    // total the full academic weeks x weekly max (e.g. 12 x 10 = 120 -> /60). Weeks when the whole
+    // school was on holiday (e.g. mid-term break) are not counted. Before that, only entered weeks count.
+    let weeksForMax = weeksEntered;
+    if(weeksEntered>0 && todayStr(0) > weekFriday(weeks)){
+      let teachable = 0;
+      for(let w=1; w<=weeks; w++){
+        let allHol = true;
+        for(let d=0; d<5; d++){ if(!isHoliday(addDays(weekMonday(w), d))){ allHol = false; break; } }
+        if(!allHol) teachable++;
+      }
+      weeksForMax = Math.max(weeksEntered, teachable);
+    }
+    if(weeksEntered>0){ sbaRaw = earned; sbaMax = weeksForMax * (sub.weeklyMax||10); }
     weeksEnteredOut = weeksEntered; weeksTotalOut = weeks;
   } else {
     const sc = sub.scores[studentId];
@@ -3928,7 +3962,7 @@ function renderTeacherSubjectsOverview(){
       </div></div>`;
   }
   const assignments = mySubjectAssignments();
-  const curWeek = currentTermWeek();
+  const curWeek = currentAcademicWeek();
   const friday = weekFriday(curWeek);
   const daysLeft = Math.ceil((new Date(friday+'T00:00:00') - new Date(todayStr(0)+'T00:00:00')) / 86400000);
   const weeklySubs = assignments.filter(a=>a.sub.weeklyEnabled);
@@ -4456,7 +4490,7 @@ function renderStudentDetail(id){
     `;
   } else if(view.tab==='grades'){
     const isAdminUser = session.role==='Admin';
-    const curWeek = currentTermWeek();
+    const curWeek = currentAcademicWeek();
     const activeIdx = activeCatIndex();
     body = cls.subjects.map(subjObj=>{
       const subj = subjObj.name;
@@ -4469,7 +4503,7 @@ function renderStudentDetail(id){
       const examOpen = DB.term?.examDeclared || isAdminUser;
       let assessmentRowsHTML;
       if(sub.weeklyEnabled){
-        const weeksToShow = isAdminUser ? Array.from({length:activeSession().weeks},(_,i)=>i+1) : [curWeek];
+        const weeksToShow = isAdminUser ? Array.from({length:academicWeeksOf()},(_,i)=>i+1) : [curWeek];
         assessmentRowsHTML = weeksToShow.map(w=>{
           const v = (sub.weeklyScores[id]||{})['w'+w];
           return `<tr><td>Week ${w}${w===curWeek?' (current)':''}</td>
@@ -4610,8 +4644,8 @@ function renderGradebook(){
   const subjObj = subjectOf(cls, view.subject);
   const canEdit = session.role==='Admin' || subjObj.teacher===session.username;
   const roster = studentsOf(cls.id);
-  const weeks = activeSession().weeks;
-  const curWeek = currentTermWeek();
+  const weeks = academicWeeksOf();
+  const curWeek = currentAcademicWeek();
   const isAdminUser = session.role==='Admin';
   // Teachers may revisit any week up to the current one (to catch up on a missed week), but never
   // a week that hasn't arrived yet. Admin can browse the full term either way.
@@ -4734,7 +4768,7 @@ function renderGradebook(){
     <div class="panel"><div class="panel-head"><h3>End-of-term exam &amp; grand total</h3></div>
     <div class="panel-body" style="padding-top:10px;">
       ${!DB.term?.examDeclared && !isAdminUser ? `<p style="margin:0 0 10px;font-size:12.5px;color:var(--slate);">Exam marks entry isn't open yet — the head teacher will declare exams week when it's time.</p>` : ''}
-      ${sub.weeklyEnabled ? `<p style="margin:0 0 10px;font-size:12.5px;color:var(--slate);">All ${weeks} weeks' marks are added up and scaled to a mark out of 60 once every week has been entered. That /60 is converted to the Class Score (the 50% share of the final grade, shown /50) and added to the exam's 50%. A week with no mark is simply left out — it is never counted as 0.</p>` : ''}
+      ${sub.weeklyEnabled ? `<p style="margin:0 0 10px;font-size:12.5px;color:var(--slate);">Weekly marks run for the ${weeks} academic weeks (each out of ${sub.weeklyMax}, so ${weeks*sub.weeklyMax} in all). Once every week is entered they add up to a mark out of 60. That /60 is converted to the Class Score (the 50% share of the final grade, shown /50) and added to the exam's 50%. Class scores come straight from the weekly marks, so at the end of the term you only enter the exam score. Once the academic weeks are over, a week with no mark counts as 0.</p>` : ''}
       ${canEdit && (DB.term?.examDeclared || isAdminUser) && roster.length ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0 12px;padding:10px 12px;background:var(--sage-soft);border-radius:8px;">
         <span style="font-size:12.5px;font-weight:600;color:var(--ink);">Same mark for everyone:</span>
         <input type="number" id="bulk-exam" class="score-input" style="width:64px;" min="0" max="100" placeholder="/100">
@@ -6266,7 +6300,7 @@ function activityToggleBtn(key, total){
   return `<button class="btn-ghost" onclick="toggleActivity('${key}')">${activityExpanded[key] ? 'Show less' : `Show all (${total})`}</button>`;
 }
 function renderActivity(){
-  const curWeek = currentTermWeek();
+  const curWeek = currentAcademicWeek();
 
   const sbaRows = [];
   DB.classes.forEach(c=>{
@@ -7166,12 +7200,13 @@ function renderParentPortal(){
       const gb = DB.gradebook[cls.id] || {};
       const rows = cls.subjects.map(sj=>({ sj, sub: gb[sj.name] })).filter(r=>r.sub && r.sub.weeklyEnabled);
       if(!rows.length) return '';
-      const cols = Array.from({length:curWeek},(_,i)=>i+1);
+      const wkCount = Math.min(curWeek, academicWeeksOf());
+      const cols = Array.from({length:wkCount},(_,i)=>i+1);
       return `
     <div class="panel"><div class="panel-head"><h3>Weekly assessment</h3></div>
       <div class="panel-body" style="padding-top:12px;">
         <div style="overflow-x:auto;">
-          <table class="reg" style="min-width:${120+curWeek*54}px;">
+          <table class="reg" style="min-width:${120+wkCount*54}px;">
             <thead><tr><th>Subject</th>${cols.map(w=>`<th style="text-align:center;">Wk ${w}</th>`).join('')}<th style="text-align:center;">Total</th></tr></thead>
             <tbody>
               ${rows.map(({sj,sub})=>{
@@ -7181,7 +7216,7 @@ function renderParentPortal(){
                 const entered = marks.filter(v=>v!==undefined).length;
                 return `<tr><td style="font-weight:600;">${sj.name}<div style="font-weight:400;font-size:11px;color:var(--slate);">each week out of ${max}</div></td>
                   ${marks.map(v=>`<td class="mono" style="text-align:center;">${v!==undefined?v:'—'}</td>`).join('')}
-                  <td class="mono" style="text-align:center;font-weight:700;">${entered?earned+'/'+(curWeek*max):'—'}</td></tr>`;
+                  <td class="mono" style="text-align:center;font-weight:700;">${entered?earned+'/'+(wkCount*max):'—'}</td></tr>`;
               }).join('')}
             </tbody>
           </table>
@@ -7223,7 +7258,13 @@ function renderStaff(){
   const term = DB.term || { startDate: todayStr(0), weeks:13, termNumber:1 };
   const vacation = DB.vacation || { startDate: todayStr(0), weeks:4 };
   const vacationEndDate = addDays(vacation.startDate, vacation.weeks*7);
-  const termEndDate = todayStr(term.weeks*7);
+  const termWeeksN = Number(term.weeks)||13;
+  const acadN = (Number(term.academicWeeks)>=1 && Number(term.academicWeeks)<=termWeeksN) ? Math.floor(Number(term.academicWeeks)) : termWeeksN;
+  const examWeeksN = termWeeksN - acadN;
+  // Worked out from the term START DATE (it used to count from today's date, which pushed the end into February).
+  const termEndDate = termEndFridayOf(term.startDate || todayStr(0), termWeeksN);
+  const acadEndDate = termEndFridayOf(term.startDate || todayStr(0), acadN);
+  const vacShown = term.vacationDate || termEndDate;
   const staffAndAdmins = DB.users.filter(u=>u.role!=='Parent');
   return `
     <div class="topbar"><div><div class="eyebrow">Administration</div><h1>Staff Accounts</h1></div><button class="btn-ghost" onclick="manualSave()">Save</button></div>
@@ -7236,15 +7277,23 @@ function renderStaff(){
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end;">
           <div><label style="display:block;font-size:11.5px;color:var(--slate);font-weight:600;margin-bottom:5px;">Term start date</label>
             <input type="date" id="term-start" value="${term.startDate}"></div>
-          <div><label style="display:block;font-size:11.5px;color:var(--slate);font-weight:600;margin-bottom:5px;">Number of weeks</label>
+          <div><label style="display:block;font-size:11.5px;color:var(--slate);font-weight:600;margin-bottom:5px;">Total weeks in term</label>
             <input type="number" id="term-weeks" min="1" max="20" value="${term.weeks}"></div>
+          <div><label style="display:block;font-size:11.5px;color:var(--slate);font-weight:600;margin-bottom:5px;">Academic weeks (weekly marks)</label>
+            <input type="number" id="term-academic-weeks" min="1" max="20" value="${acadN}"></div>
           <div><label style="display:block;font-size:11.5px;color:var(--slate);font-weight:600;margin-bottom:5px;">Which term</label>
             <select id="term-number">
               ${TERM_NAMES.map((t,i)=>`<option value="${i+1}" ${term.termNumber===i+1?'selected':''}>${t}</option>`).join('')}
             </select></div>
+          <div><label style="display:block;font-size:11.5px;color:var(--slate);font-weight:600;margin-bottom:5px;">Vacation date (school closes)</label>
+            <input type="date" id="term-vacation" value="${term.vacationDate||''}"></div>
+          <div><label style="display:block;font-size:11.5px;color:var(--slate);font-weight:600;margin-bottom:5px;">Reopening date (next term)</label>
+            <input type="date" id="term-reopening" value="${term.reopeningDate||''}"></div>
           <button class="btn-small brass" onclick="saveTermSetup()">Save term setup</button>
         </div>
-        <p style="margin:10px 0 0;font-size:12px;color:var(--slate);">Ends around <span class="mono">${fmtDate(termEndDate)}</span> · attendance and report cards use this range.</p>
+        <p style="margin:10px 0 0;font-size:12px;color:var(--slate);">Term ends <span class="mono">${fmtDate(termEndDate)}, ${termEndDate.slice(0,4)}</span> · attendance and report cards use this range.<br>
+          Weekly marks: Weeks 1–${acadN} (to <span class="mono">${fmtDate(acadEndDate)}</span>)${examWeeksN>0 ? ` · Weeks ${acadN+1}–${termWeeksN} (${examWeeksN} week${examWeeksN===1?'':'s'}) are for exams &amp; records, with no weekly marks.` : '.'}<br>
+          Report cards show vacation: <span class="mono">${fmtDate(vacShown)}</span>${term.vacationDate ? '' : ' (end of term, until you set a date)'} · reopening: <span class="mono">${term.reopeningDate ? fmtDate(term.reopeningDate)+', '+term.reopeningDate.slice(0,4) : 'not set yet'}</span>.</p>
         <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
           <div>
             <h4 style="margin-bottom:2px;">Exams week</h4>
@@ -7469,10 +7518,19 @@ async function uploadMySignature(file){
 }
 async function saveTermSetup(){
   const startDate = document.getElementById('term-start').value;
-  const weeks = Math.max(1, Number(document.getElementById('term-weeks').value)||13);
+  const weeks = Math.min(20, Math.max(1, Number(document.getElementById('term-weeks').value)||13));
   const termNumber = Number(document.getElementById('term-number').value);
+  const acadEl = document.getElementById('term-academic-weeks');
+  const acadRaw = acadEl ? Math.floor(Number(acadEl.value)) : weeks;
+  const vacationDate = (document.getElementById('term-vacation')||{}).value || '';
+  const reopeningDate = (document.getElementById('term-reopening')||{}).value || '';
   if(!startDate) return;
-  DB.term = { startDate, weeks, termNumber, examDeclared: DB.term?.examDeclared || false };
+  if(!(acadRaw>=1)){ alert('Please enter how many academic weeks (weeks with weekly marks) there are in the term.'); return; }
+  if(acadRaw>weeks){ alert('Academic weeks cannot be more than the total weeks in the term.'); return; }
+  if(vacationDate && vacationDate < startDate){ alert('The vacation date cannot be before the term start date.'); return; }
+  if(reopeningDate && reopeningDate <= (vacationDate || startDate)){ alert('The reopening date must be after the vacation date.'); return; }
+  // Keep everything else already saved on the term (e.g. exams-week flag) and only change what this form controls.
+  DB.term = Object.assign({}, DB.term || {}, { startDate, weeks, academicWeeks: acadRaw, termNumber, vacationDate, reopeningDate, examDeclared: DB.term?.examDeclared || false });
   await saveDB();
   render();
 }
@@ -7764,6 +7822,8 @@ function buildReportCardHTML(studentId){
         <div><b>Class Teacher</b>${classTeacherName}</div>
         <div><b>Class Teacher contact</b>${(classTeacherUser && classTeacherUser.contact) || '—'}</div>
         <div><b>Date issued</b>${fmtDate(todayStr(0))}</div>
+        <div><b>Vacation date</b>${fmtDateLong((DB.term && DB.term.vacationDate) || (DB.term && DB.term.startDate && DB.term.weeks ? termEndFridayOf(DB.term.startDate, DB.term.weeks) : '')) || '—'}</div>
+        <div><b>Reopening date</b>${DB.term && DB.term.reopeningDate ? fmtDateLong(DB.term.reopeningDate) : 'To be announced'}</div>
         <div><b>Attendance</b>${attCounts.total ? attCounts.present+' / '+attCounts.total+' ('+(att??'—')+'%)' : '—'}</div>
       </div>
       <table class="rc-table">
