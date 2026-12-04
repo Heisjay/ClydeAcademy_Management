@@ -4671,6 +4671,19 @@ function renderGradebook(){
       </select>
     </div>
 
+    ${canEdit && roster.length ? `
+    <div class="crud-box" style="flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;">
+      <div style="flex:1;min-width:240px;">
+        <h4 style="margin-bottom:2px;">Fill ${view.subject} marks from Excel</h4>
+        <span style="font-size:12.5px;color:var(--slate);">Download the sheet (it already lists ${cls.name}'s students and any marks entered), fill in the marks, then upload it. Or skip this and type marks straight into the tables below.</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button class="btn-ghost" onclick="gbDownloadTemplate('${cls.id}','${view.subject}')">&#11015; Download Excel sheet</button>
+        <input type="file" id="gb-xlsx-file" accept=".xlsx,.xls,.csv" style="max-width:210px;">
+        <button class="btn-small brass" onclick="gbUploadMarks('${cls.id}','${view.subject}')">Upload &amp; fill</button>
+      </div>
+    </div>` : ''}
+
     ${canEdit ? `
     <div class="crud-box" style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap;">
       <div>
@@ -4905,6 +4918,136 @@ async function updateExamScore(classId, subj, studentId, val){
     return;
   }
   sub.examScores[studentId] = n;
+  await saveDB();
+  render();
+}
+
+/* ---- Excel upload / download for the gradebook ----
+   Columns offered follow exactly what the person could type by hand: only the open CAT for a teacher
+   (all four for admin), weekly marks only for unlocked weeks up to the current one, and the exam only
+   once exams are declared. Blank cells are ignored (they never erase an existing mark). */
+function gbColumns(classId, subj){
+  const sub = DB.gradebook[classId][subj];
+  const isAdminUser = session.role==='Admin';
+  const cols = [];
+  if(sub.weeklyEnabled){
+    const last = isAdminUser ? academicWeeksOf() : currentAcademicWeek();
+    for(let w=1; w<=last; w++){
+      if(sub.weeklyLocks && sub.weeklyLocks[w]) continue;
+      cols.push({ kind:'week', week:w, max:sub.weeklyMax, header:`Week ${w} /${sub.weeklyMax}` });
+    }
+  } else {
+    const list = isAdminUser ? sub.assessments : [sub.assessments[activeCatIndex()]].filter(Boolean);
+    list.forEach(a=>cols.push({ kind:'sba', id:a.id, idx:sub.assessments.indexOf(a), max:a.max, header:`${a.name} /${a.max}` }));
+  }
+  if(DB.term?.examDeclared || isAdminUser) cols.push({ kind:'exam', max:100, header:'Exam /100' });
+  return cols;
+}
+function gbCurrentMark(sub, col, studentId){
+  if(col.kind==='week') return (sub.weeklyScores[studentId]||{})['w'+col.week];
+  if(col.kind==='sba') return (sub.scores[studentId]||{})[col.id];
+  return sub.examScores[studentId];
+}
+function gbDownloadTemplate(classId, subj){
+  if(typeof XLSX==='undefined'){ alert('The Excel library has not loaded yet. Check your internet connection and try again.'); return; }
+  const cls = classOf(classId), sub = DB.gradebook[classId][subj];
+  const cols = gbColumns(classId, subj);
+  if(!cols.length){ alert('No mark columns are open for entry right now.'); return; }
+  const aoa = [['Student ID','Student Name', ...cols.map(c=>c.header)]];
+  studentsOf(classId).forEach(s=>{
+    aoa.push([s.studentId||'', s.name, ...cols.map(c=>{ const v = gbCurrentMark(sub,c,s.id); return v===undefined ? '' : v; })]);
+  });
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{wch:12},{wch:30}, ...cols.map(()=>({wch:22}))];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Marks');
+  const safe = x=>String(x).replace(/[^a-z0-9]+/gi,'_');
+  XLSX.writeFile(wb, `${safe(cls.name)}_${safe(subj)}_marks.xlsx`);
+}
+async function gbUploadMarks(classId, subj){
+  const input = document.getElementById('gb-xlsx-file');
+  const file = input && input.files && input.files[0];
+  if(!file){ alert('Choose the filled Excel file first, then click Upload & fill.'); return; }
+  if(typeof XLSX==='undefined'){ alert('The Excel library has not loaded yet. Check your internet connection and try again.'); return; }
+  let rows;
+  try{ rows = await readSpreadsheetRows(file); }
+  catch(e){ alert('Could not read that file. Please upload an .xlsx, .xls or .csv file.'); return; }
+  if(!rows.length){ alert('That file has no rows.'); return; }
+
+  const sub = DB.gradebook[classId][subj];
+  const cols = gbColumns(classId, subj);
+  const roster = studentsOf(classId);
+  const issues = [];
+
+  // map each spreadsheet header to an allowed column
+  const strip = h=>String(h).toLowerCase().trim().replace(/\s*\(?\/\s*\d+\)?\s*$/,'').trim();
+  const colFor = {};
+  Object.keys(rows[0]).forEach(key=>{
+    const h = strip(key);
+    if(!h || h==='student id' || h==='id' || h==='student name' || h==='name' || h==='student') return;
+    let m, want = null;
+    if((m = h.match(/^week\s*0*(\d+)$/))) want = c=>c.kind==='week' && c.week===Number(m[1]);
+    else if((m = h.match(/^cat\s*([1-4])\b/))) want = c=>c.kind==='sba' && c.idx===Number(m[1])-1;
+    else if(h==='exam') want = c=>c.kind==='exam';
+    if(!want){ return; }
+    const col = cols.find(want);
+    if(col) colFor[key] = col;
+    else issues.push(`Column "${key}" skipped — it is not open for entry (locked, not yet due, or exams not declared).`);
+  });
+  if(!Object.keys(colFor).length){
+    alert('No mark columns were recognised. Use "Download Excel sheet" to get the right layout (columns like "CAT 1 …", "Week 3" or "Exam").');
+    return;
+  }
+
+  const byId = {}, byName = {};
+  roster.forEach(s=>{ if(s.studentId) byId[String(s.studentId).trim().toLowerCase()] = s; byName[s.name.trim().toLowerCase().replace(/\s+/g,' ')] = s; });
+
+  const updates = [];                         // { student, col, n }
+  const matched = new Set();
+  rows.forEach((row,i)=>{
+    const id = fieldVal(row,'Student ID','ID').toLowerCase();
+    const nm = fieldVal(row,'Student Name','Name','Student').toLowerCase().replace(/\s+/g,' ');
+    if(!id && !nm) return;
+    const st = (id && byId[id]) || (nm && byName[nm]);
+    if(!st){ issues.push(`Row ${i+2}: "${fieldVal(row,'Student Name','Name','Student')||id}" is not in this class — skipped.`); return; }
+    matched.add(st.id);
+    Object.keys(colFor).forEach(key=>{
+      const raw = row[key];
+      if(raw===''||raw===null||raw===undefined) return;
+      const n = Number(String(raw).trim());
+      const col = colFor[key];
+      if(!isFinite(n) || String(raw).trim()===''){ issues.push(`${st.name} — ${col.header}: "${raw}" is not a number, skipped.`); return; }
+      if(n<0 || n>col.max){ issues.push(`${st.name} — ${col.header}: ${n} is outside 0–${col.max}, skipped.`); return; }
+      updates.push({ st, col, n });
+    });
+  });
+  const notInFile = roster.filter(s=>!matched.has(s.id)).length;
+
+  if(!updates.length){
+    alert('No marks were filled.\n\n' + (issues.slice(0,12).join('\n') || 'The file had no marks in the open columns.'));
+    return;
+  }
+  const replacing = updates.filter(u=>gbCurrentMark(sub,u.col,u.st.id)!==undefined).length;
+  const msg = `Fill ${updates.length} mark${updates.length===1?'':'s'} for ${matched.size} student${matched.size===1?'':'s'} in ${subj}?` +
+    (replacing ? `\n\n${replacing} of them will replace marks already entered.` : '') +
+    (notInFile ? `\n${notInFile} student${notInFile===1?'':'s'} in the class ${notInFile===1?'is':'are'} not in the file and will be left as they are.` : '') +
+    (issues.length ? `\n\n${issues.length} problem${issues.length===1?'':'s'} found (those cells are skipped):\n` + issues.slice(0,8).join('\n') + (issues.length>8?`\n…and ${issues.length-8} more`:'') : '');
+  if(!confirm(msg)) return;
+
+  const weeksTouched = new Set();
+  updates.forEach(({st,col,n})=>{
+    if(col.kind==='week'){
+      if(!sub.weeklyScores[st.id]) sub.weeklyScores[st.id] = {};
+      sub.weeklyScores[st.id]['w'+col.week] = n; weeksTouched.add(col.week);
+    } else if(col.kind==='sba'){
+      if(!sub.scores[st.id]) sub.scores[st.id] = {};
+      sub.scores[st.id][col.id] = n;
+    } else {
+      sub.examScores[st.id] = n;
+    }
+  });
+  weeksTouched.forEach(w=>recordWeeklyMeta(classId, subj, w));
+  logAudit('Marks uploaded from Excel', `${subj} (${classOf(classId)?classOf(classId).name:''}): ${updates.length} marks for ${matched.size} students.`);
   await saveDB();
   render();
 }
