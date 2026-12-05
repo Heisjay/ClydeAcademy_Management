@@ -4764,11 +4764,18 @@ function renderGradebook(){
       </tbody></table>
       ${(()=>{ const meta = DB.weeklyMeta[cls.id]?.[view.subject]?.[gbWeek]; return meta ? `<p style="margin:10px 0 0;font-size:12px;color:var(--slate);">Last recorded by <b>${meta.byName}</b> on ${fmtDate(new Date(meta.at).toISOString().slice(0,10))}.</p>` : ''; })()}
       ${canEdit && roster.some(s=>(sub.weeklyScores[s.id]||{})['w'+gbWeek]!==undefined) ? `<div style="margin-top:12px;"><button class="btn-small" onclick="textWeeklyMarks('${cls.id}','${view.subject}',${gbWeek})">Text parents Week ${gbWeek} marks</button></div>` : ''}
-      ${canEdit && gbWeek<curWeek && !weekIsLocked ? `
-      <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);">
-        <button class="btn-small brass" onclick="lockWeeklyWeek('${cls.id}','${view.subject}',${gbWeek})">${isAdminUser ? `Lock Week ${gbWeek}` : `Submit &amp; lock Week ${gbWeek}`}</button>
-        <span style="font-size:11.5px;color:var(--slate);margin-left:8px;">${isAdminUser ? 'Locking stops the teacher from editing this week — you can unlock it again any time.' : "Once you lock this week, you won't be able to change these marks again — only the administrator can."}</span>
-      </div>` : ''}
+      ${canEdit ? (()=>{
+        const lastLockable = isAdminUser ? weeks : curWeek;
+        const openWeeks = [], lockedWeeks = [];
+        for(let w=1; w<=lastLockable; w++){ ((sub.weeklyLocks && sub.weeklyLocks[w]) ? lockedWeeks : openWeeks).push(w); }
+        if(!openWeeks.length && !(isAdminUser && lockedWeeks.length)) return '';
+        return `
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        ${!weekIsLocked ? `<button class="btn-small brass" onclick="lockWeeklyWeek('${cls.id}','${view.subject}',${gbWeek})">${isAdminUser ? `Lock Week ${gbWeek}` : (gbWeek===curWeek ? `I'm done — lock Week ${gbWeek}` : `Submit &amp; lock Week ${gbWeek}`)}</button>` : ''}
+        ${openWeeks.length>1 || (openWeeks.length===1 && weekIsLocked) ? `<button class="btn-small" onclick="lockAllWeeks('${cls.id}','${view.subject}')">&#128274; Lock all weeks (${openWeeks.length} open)</button>` : ''}
+        ${isAdminUser && lockedWeeks.length>1 ? `<button class="btn-ghost" onclick="unlockAllWeeks('${cls.id}','${view.subject}')">Unlock all weeks</button>` : ''}
+        <span style="font-size:11.5px;color:var(--slate);flex-basis:100%;">${isAdminUser ? 'Locking stops the teacher from editing that week — you can unlock it again any time.' : "Once you lock a week you won't be able to change its marks again — only the administrator can unlock it."}</span>
+      </div>`; })() : ''}
     </div></div>
     ` : (()=>{
       const activeIdx = activeCatIndex();
@@ -4916,6 +4923,40 @@ async function lockWeeklyWeek(classId, subj, week){
   if(!sub.weeklyLocks) sub.weeklyLocks = {};
   sub.weeklyLocks[week] = { by: session.username, byName: session.name, at: Date.now() };
   logAudit('Week locked', `${subj}, Week ${week} (${classOf(classId)?classOf(classId).name:''}).`);
+  await saveDB();
+  render();
+}
+/* Lock every still-open week at once (teachers: up to the current week; admin: the whole term).
+   Uses the same weeklyLocks record the single-week lock writes — nothing new is stored. */
+async function lockAllWeeks(classId, subj){
+  const sub = DB.gradebook[classId] && DB.gradebook[classId][subj];
+  if(!sub) return;
+  const last = session.role==='Admin' ? academicWeeksOf() : currentAcademicWeek();
+  const roster = studentsOf(classId);
+  const open = [];
+  for(let w=1; w<=last; w++){ if(!(sub.weeklyLocks && sub.weeklyLocks[w])) open.push(w); }
+  if(!open.length){ alert('Every week is already locked.'); return; }
+  const empty = open.filter(w=>!roster.some(s=>((sub.weeklyScores[s.id]||{})['w'+w])!==undefined));
+  const msg = `Lock all ${open.length} open week${open.length===1?'':'s'} for ${subj} (Week${open.length===1?'':'s'} ${open.join(', ')})?` +
+    (empty.length ? `\n\nNo marks have been entered for Week${empty.length===1?'':'s'} ${empty.join(', ')} — ${empty.length===1?'it':'they'} will be locked empty.` : '') +
+    (session.role==='Admin' ? `\n\nYou can unlock any week again later.` : `\n\nOnce locked, you won't be able to change these marks yourself again — only the administrator can.`);
+  if(!confirm(msg)) return;
+  if(!sub.weeklyLocks) sub.weeklyLocks = {};
+  const at = Date.now();
+  open.forEach(w=>{ sub.weeklyLocks[w] = { by: session.username, byName: session.name, at }; });
+  logAudit('Weeks locked', `${subj}, Weeks ${open.join(', ')} (${classOf(classId)?classOf(classId).name:''}).`);
+  await saveDB();
+  render();
+}
+async function unlockAllWeeks(classId, subj){
+  if(session.role!=='Admin') return;
+  const sub = DB.gradebook[classId] && DB.gradebook[classId][subj];
+  if(!sub || !sub.weeklyLocks) return;
+  const locked = Object.keys(sub.weeklyLocks);
+  if(!locked.length) return;
+  if(!confirm(`Unlock all ${locked.length} locked week${locked.length===1?'':'s'} for ${subj}? The teacher will be able to edit them again.`)) return;
+  sub.weeklyLocks = {};
+  logAudit('Weeks unlocked', `${subj}, all weeks (${classOf(classId)?classOf(classId).name:''}).`);
   await saveDB();
   render();
 }
