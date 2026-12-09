@@ -2903,9 +2903,29 @@ function gradePointFor(pct){
   if(pct>=40) return 8;
   return 9;
 }
+/* Report-card remarks. The built-in wording below is the default; the admin can change it (and add
+   teacher-remark suggestions) under Staff Accounts → "Report card remarks". Nothing is written to the
+   school database until the admin actually changes something — until then these defaults are used. */
+const DEFAULT_GRADE_REMARKS = {1:'EXCELLENT',2:'VERY GOOD',3:'VERY GOOD',4:'GOOD',5:'GOOD',6:'CREDIT',7:'CREDIT',8:'PASS',9:'BUCK - UP'};
+const DEFAULT_TEACHER_REMARKS = [
+  'A hardworking student who participates well in class discussions.',
+  'An excellent performance. Keep it up.',
+  'Good progress this term. Can do even better with more practice.',
+  'Needs to put in more effort and pay closer attention in class.',
+  'Respectful and well behaved. Encouraged to read more at home.'
+];
+function gradeRemarkMap(){
+  const saved = (DB.remarkOptions && DB.remarkOptions.grades) || {};
+  const m = {};
+  for(let g=1; g<=9; g++) m[g] = (saved[g]!==undefined && String(saved[g]).trim()!=='') ? saved[g] : DEFAULT_GRADE_REMARKS[g];
+  return m;
+}
+function teacherRemarkPresets(){
+  return (DB.remarkOptions && Array.isArray(DB.remarkOptions.teacher)) ? DB.remarkOptions.teacher : DEFAULT_TEACHER_REMARKS.slice();
+}
+function remarkEsc(t){ return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function remarkFor(gp){
-  const map = {1:'EXCELLENT',2:'VERY GOOD',3:'VERY GOOD',4:'GOOD',5:'GOOD',6:'CREDIT',7:'CREDIT',8:'PASS',9:'BUCK - UP'};
-  return (gp===null||gp===undefined) ? '—' : (map[gp]||'—');
+  return (gp===null||gp===undefined) ? '—' : (gradeRemarkMap()[gp]||'—');
 }
 /* Maps a grade point onto the app's existing colour classes (grade-A..grade-F) so no new CSS is needed. */
 function gradeClass(pct){
@@ -4406,6 +4426,66 @@ async function handleProfilePhoto(file){
   }catch(e){ alert('Could not read that image — please try another file.'); }
   profilePhotoTarget = null;
 }
+function pickRemarkPreset(id){
+  const sel = document.getElementById('remark-pick-'+id), ta = document.getElementById('remark-'+id);
+  if(!sel || !ta || sel.value==='') return;
+  const t = teacherRemarkPresets()[Number(sel.value)];
+  if(t){ ta.value = ta.value.trim() ? ta.value.trim()+' '+t : t; }
+  sel.value = '';
+}
+async function addRemarkPresetFrom(id){
+  const ta = document.getElementById('remark-'+id);
+  const t = ta ? ta.value.trim() : '';
+  if(!t){ alert('Type a remark in the box first, then save it as a suggestion.'); return; }
+  const list = teacherRemarkPresets();
+  if(list.includes(t)){ alert('That suggestion already exists.'); return; }
+  DB.remarkOptions = DB.remarkOptions || {};
+  DB.remarkOptions.teacher = [...list, t];
+  await saveDB();
+  const draft = ta.value; render();
+  const ta2 = document.getElementById('remark-'+id); if(ta2) ta2.value = draft;
+}
+/* ---- Admin: edit the report-card remark wording ---- */
+async function saveGradeRemarks(){
+  const grades = {};
+  for(let g=1; g<=9; g++){
+    const v = (document.getElementById('grade-remark-'+g)||{}).value || '';
+    grades[g] = v.trim() || DEFAULT_GRADE_REMARKS[g];
+  }
+  DB.remarkOptions = DB.remarkOptions || {};
+  DB.remarkOptions.grades = grades;
+  await saveDB(); render(); alert('Subject remarks updated. Report cards will use the new wording.');
+}
+async function resetGradeRemarks(){
+  if(!confirm('Put the subject remarks back to the original wording?')) return;
+  DB.remarkOptions = DB.remarkOptions || {};
+  delete DB.remarkOptions.grades;
+  await saveDB(); render();
+}
+async function addTeacherPreset(){
+  const el = document.getElementById('new-teacher-preset'); const t = el.value.trim();
+  if(!t) return;
+  const list = teacherRemarkPresets();
+  if(list.includes(t)) { alert('That suggestion already exists.'); return; }
+  DB.remarkOptions = DB.remarkOptions || {};
+  DB.remarkOptions.teacher = [...list, t];
+  await saveDB(); render();
+}
+async function saveTeacherPreset(i){
+  const t = (document.getElementById('teacher-preset-'+i)||{}).value.trim();
+  if(!t) return;
+  const list = teacherRemarkPresets().slice(); list[i] = t;
+  DB.remarkOptions = DB.remarkOptions || {};
+  DB.remarkOptions.teacher = list;
+  await saveDB(); render();
+}
+async function deleteTeacherPreset(i){
+  if(!confirm('Delete this suggestion? Remarks already saved on students are not affected.')) return;
+  const list = teacherRemarkPresets().slice(); list.splice(i,1);
+  DB.remarkOptions = DB.remarkOptions || {};
+  DB.remarkOptions.teacher = list;
+  await saveDB(); render();
+}
 async function saveRemark(id){
   const s = studentById(id);
   const text = document.getElementById('remark-'+id).value;
@@ -4483,6 +4563,13 @@ function renderStudentDetail(id){
         <div class="panel-body" style="padding-top:14px;padding-bottom:16px;">
           ${canEditRemark ? `
             <textarea id="remark-${id}" rows="3" style="width:100%;padding:10px;border-radius:8px;border:1.5px solid var(--line);font-family:inherit;font-size:13.5px;" placeholder="e.g. A hardworking student who participates well in class discussions.">${s.remark||''}</textarea>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+              <select id="remark-pick-${id}" style="flex:1;min-width:200px;max-width:100%;" onchange="pickRemarkPreset('${id}')">
+                <option value="">Pick a suggested remark…</option>
+                ${teacherRemarkPresets().map((t,i)=>`<option value="${i}">${remarkEsc(t)}</option>`).join('')}
+              </select>
+              <button class="btn-ghost" onclick="addRemarkPresetFrom('${id}')" title="Save the text above as a new suggestion">+ Save as suggestion</button>
+            </div>
             <button class="btn-small brass" style="margin-top:8px;" onclick="saveRemark('${id}')">Save remark</button>
           ` : `<p style="margin:0;font-size:13.5px;color:var(--slate);">${s.remark || 'No remark added yet.'}</p>`}
         </div>
@@ -7658,6 +7745,32 @@ service cloud.firestore {
           <button class="btn-small brass" onclick="saveVacationSetup()">Save vacation period</button>
         </div>
         <p style="margin:10px 0 0;font-size:12px;color:var(--slate);">Ends around <span class="mono">${fmtDate(vacationEndDate)}</span>.</p>
+      </div>
+    </div>
+
+    <div class="panel"><div class="panel-head"><h3>Report card remarks</h3></div>
+      <div class="panel-body" style="padding-top:14px;padding-bottom:16px;">
+        <p style="margin:0 0 10px;font-size:13px;color:var(--slate);">The remark printed beside each subject, chosen from the subject's grade (1 is best). Change the wording as you like.</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;">
+          ${[1,2,3,4,5,6,7,8,9].map(g=>`<div><label style="display:block;font-size:11.5px;color:var(--slate);font-weight:600;margin-bottom:4px;">Grade ${g}</label><input type="text" id="grade-remark-${g}" value="${remarkEsc(gradeRemarkMap()[g])}" style="width:100%;"></div>`).join('')}
+        </div>
+        <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn-small brass" onclick="saveGradeRemarks()">Save subject remarks</button>
+          <button class="btn-ghost" onclick="resetGradeRemarks()">Reset to original</button>
+        </div>
+        <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--line);">
+          <div style="font-size:13px;font-weight:600;margin-bottom:4px;">Suggested teacher remarks</div>
+          <p style="margin:0 0 10px;font-size:12.5px;color:var(--slate);">Teachers can pick these on a student's page and edit them before saving.</p>
+          ${teacherRemarkPresets().map((t,i)=>`<div class="inline-form" style="margin-bottom:8px;">
+            <input type="text" id="teacher-preset-${i}" value="${remarkEsc(t)}" style="flex:1;min-width:200px;">
+            <button class="btn-small brass" onclick="saveTeacherPreset(${i})">Save</button>
+            <button class="btn-ghost" onclick="deleteTeacherPreset(${i})">Delete</button>
+          </div>`).join('') || '<p style="margin:0 0 8px;font-size:12.5px;color:var(--slate);">No suggestions yet.</p>'}
+          <div class="inline-form" style="margin-top:12px;">
+            <input type="text" id="new-teacher-preset" placeholder="Add a new suggested remark" style="flex:1;min-width:200px;">
+            <button class="btn-small brass" onclick="addTeacherPreset()">Add</button>
+          </div>
+        </div>
       </div>
     </div>
 
