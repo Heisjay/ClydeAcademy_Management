@@ -2088,12 +2088,17 @@ function isWeekendDate(d){ const g = new Date(d+'T12:00:00').getDay(); return g=
 function lastWeekdayOnOrBefore(d){
   let x = new Date(d+'T12:00:00');
   while(x.getDay()===0 || x.getDay()===6) x.setDate(x.getDate()-1);
-  return x.toISOString().slice(0,10);
+  return localISO(x);
+}
+/* Calendar dates are taken from the device's LOCAL clock. (toISOString() uses UTC, which gave the wrong
+   day for part of every day — and the wrong day entirely when stepping days — on devices ahead of UTC.) */
+function localISO(d){
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
 }
 function todayStr(offsetDays){
   const d = new Date();
   d.setDate(d.getDate() + (offsetDays||0));
-  return d.toISOString().slice(0,10);
+  return localISO(d);
 }
 function fmtDate(s){
   const d = new Date(s+'T00:00:00');
@@ -2153,14 +2158,14 @@ function currentBillNoticeKey(){
 function addDays(dateStr, n){
   const d = new Date(dateStr+'T00:00:00');
   d.setDate(d.getDate()+n);
-  return d.toISOString().slice(0,10);
+  return localISO(d);
 }
 function mondayOf(dateStr){
   const d = new Date(dateStr+'T00:00:00');
   const day = d.getDay();
   const diff = (day===0) ? -6 : (1-day);
   d.setDate(d.getDate()+diff);
-  return d.toISOString().slice(0,10);
+  return localISO(d);
 }
 /* Which start-date/length is currently governing the calendar — the school term, or, when the
    admin has switched System status to "Vacation classes in session", the vacation period instead
@@ -5406,7 +5411,8 @@ function renderAttendance(){
       const past = view.date < todayStr(0);
       return `<div class="crud-box" style="border-color:${past?'var(--brick)':'var(--line)'};background:${past?'#FBEAE8':'transparent'};"><span style="font-size:12.5px;color:${past?'var(--brick)':'var(--slate)'};">${past?'&#9873; No attendance has been entered for '+cls.name+' on '+fmtDate(view.date)+' yet.':'Attendance for '+fmtDate(view.date)+' has not been entered yet. Everyone shows as Present until you mark the register.'}</span></div>`;
     })()}
-    ${(view.date > todayStr(0) && !isHoliday(view.date)) ? `<div class="panel" style="border-color:var(--brass);background:#FBF3DC;"><div class="panel-body" style="padding:16px;font-size:13.5px;"><b>&#128274; ${fmtDate(view.date)} has not come yet.</b><br><span style="color:var(--slate);">The register can only be marked on the day itself, so it can't be filled in advance. <a href="#" onclick="view.date=todayStr(0); view.calMonth=view.date.slice(0,7); render(); return false;">Go to today</a></span></div></div>` : ''}
+    ${(view.date > todayStr(0) && !isHoliday(view.date)) ? `<div class="panel" style="border-color:var(--brass);background:#FBF3DC;"><div class="panel-body" style="padding:16px;font-size:13.5px;"><b>&#128274; ${fmtDate(view.date)} has not come yet.</b><br><span style="color:var(--slate);">The register can only be marked on the day itself, so it can't be filled in advance. <a href="#" onclick="view.date=todayStr(0); view.calMonth=view.date.slice(0,7); render(); return false;">Go to today</a></span>
+      ${Object.keys(rec).length ? `<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line);"><span style="color:var(--brick);font-weight:600;">&#9873; A register was already marked for this day in advance.</span> <button class="btn-small brass" onclick="revokeAdvanceRegister('${cls.id}','${view.date}')">Revoke it</button></div>` : ''}</div></div>` : ''}
     ${(isHoliday(view.date) || view.date > todayStr(0)) ? '' : `<div class="panel"><div class="panel-body" style="padding-top:14px;">
       ${roster.map((s,i)=>{
         const status = rec[s.id] || 'present';
