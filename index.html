@@ -5373,7 +5373,7 @@ function renderAttendance(){
       <button class="btn-small" onclick="stepAttendanceDay(-1)" title="Previous school day">&larr; Previous day</button>
       <input type="date" value="${view.date}" onchange="view.date=this.value; render()">
       <button class="btn-small" onclick="stepAttendanceDay(1)" ${view.date>=todayStr(0)?'disabled style="opacity:.45;cursor:not-allowed;"':''} title="Next school day">Next day &rarr;</button>
-      ${!isHoliday(view.date) && roster.length ? `<button class="btn-small brass" onclick="markAllPresent('${cls.id}','${view.date}')">&#10003; All present</button>` : ''}
+      ${!isHoliday(view.date) && view.date<=todayStr(0) && roster.length ? `<button class="btn-small brass" onclick="markAllPresent('${cls.id}','${view.date}')">&#10003; All present</button>` : ''}
       ${isHoliday(view.date) ? '' : `<button class="btn-small" onclick="setHoliday('${view.date}')">&#127881; Mark as holiday</button>`}
       ${session.role==='Admin' ? `<button class="btn-small" onclick="view.midOpen=!view.midOpen; view.midFrom=view.midFrom||view.date; view.midTo=view.midTo||view.date; render()">&#128197; Mid-term break</button>` : ''}
       ${roster.some(s=>rec[s.id]==='absent') ? `<button class="btn-small" onclick="textAbsentParents('${cls.id}','${view.date}')">Text parents of absent (${roster.filter(s=>rec[s.id]==='absent').length})</button>` : ''}
@@ -5387,6 +5387,7 @@ function renderAttendance(){
       <button class="btn-ghost" onclick="view.midOpen=false; render()">Cancel</button>
     </div>`; })() : ''}
     ${weekendNote}
+    ${advanceRegistersPanel(classes)}
     ${attendanceCalendarHTML(cls.id)}
     ${missedDaysPanel(cls.id)}
     ${isHoliday(view.date) ? (()=>{ const h = holidayInfo(view.date); return `<div class="panel" style="border-color:var(--brass);background:#FBF3DC;"><div class="panel-body" style="padding:18px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
@@ -5405,7 +5406,8 @@ function renderAttendance(){
       const past = view.date < todayStr(0);
       return `<div class="crud-box" style="border-color:${past?'var(--brick)':'var(--line)'};background:${past?'#FBEAE8':'transparent'};"><span style="font-size:12.5px;color:${past?'var(--brick)':'var(--slate)'};">${past?'&#9873; No attendance has been entered for '+cls.name+' on '+fmtDate(view.date)+' yet.':'Attendance for '+fmtDate(view.date)+' has not been entered yet. Everyone shows as Present until you mark the register.'}</span></div>`;
     })()}
-    ${isHoliday(view.date) ? '' : `<div class="panel"><div class="panel-body" style="padding-top:14px;">
+    ${(view.date > todayStr(0) && !isHoliday(view.date)) ? `<div class="panel" style="border-color:var(--brass);background:#FBF3DC;"><div class="panel-body" style="padding:16px;font-size:13.5px;"><b>&#128274; ${fmtDate(view.date)} has not come yet.</b><br><span style="color:var(--slate);">The register can only be marked on the day itself, so it can't be filled in advance. <a href="#" onclick="view.date=todayStr(0); view.calMonth=view.date.slice(0,7); render(); return false;">Go to today</a></span></div></div>` : ''}
+    ${(isHoliday(view.date) || view.date > todayStr(0)) ? '' : `<div class="panel"><div class="panel-body" style="padding-top:14px;">
       ${roster.map((s,i)=>{
         const status = rec[s.id] || 'present';
         return `<div class="ledger-row" data-sid="${s.id}">
@@ -5470,6 +5472,48 @@ function stepCalMonth(dir){
   view.calMonth = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
   render();
 }
+/* Registers that were marked for days that have not arrived yet (done before this lock existed).
+   Shown with a Revoke button so they can be removed — only the future-dated entries are ever removed. */
+function advanceRegisters(classIds){
+  const today = todayStr(0), out = [];
+  classIds.forEach(cid=>{
+    const byDate = DB.attendance[cid] || {};
+    Object.keys(byDate).forEach(d=>{
+      if(d>today && Object.keys(byDate[d]||{}).length) out.push({ classId:cid, date:d });
+    });
+  });
+  return out.sort((a,b)=>a.date.localeCompare(b.date) || a.classId.localeCompare(b.classId));
+}
+function advanceRegistersPanel(classes){
+  const list = advanceRegisters(classes.map(c=>c.id));
+  if(!list.length) return '';
+  return `<div class="crud-box" style="flex-wrap:wrap;gap:8px;border-color:var(--brick);background:#FBEAE8;align-items:center;">
+    <span style="flex-basis:100%;font-size:13px;"><b style="color:var(--brick);">&#9873; ${list.length} register${list.length===1?'':'s'} marked in advance</b> <span style="color:var(--slate);">— these days have not come yet. Revoke them so they can be marked on the day.</span></span>
+    ${list.map(r=>`<span style="display:inline-flex;gap:6px;align-items:center;font-size:12.5px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:4px 8px;">${classOf(r.classId)?classOf(r.classId).name:''} · ${fmtDate(r.date)} <button class="btn-small" onclick="revokeAdvanceRegister('${r.classId}','${r.date}')">Revoke</button></span>`).join('')}
+    ${list.length>1 ? `<button class="btn-small brass" onclick="revokeAllAdvanceRegisters()">Revoke all ${list.length}</button>` : ''}
+  </div>`;
+}
+async function revokeAdvanceRegister(classId, date){
+  if(date <= todayStr(0)) return; // safety: only future days
+  const c = classOf(classId);
+  if(!confirm(`Revoke the register for ${c?c.name:''} on ${fmtDate(date)}? It has not come yet, so the marks will be removed.`)) return;
+  if(DB.attendance[classId]) delete DB.attendance[classId][date];
+  if(DB.attendanceMeta && DB.attendanceMeta[classId]) delete DB.attendanceMeta[classId][date];
+  try{ logAudit('Advance register revoked', `${c?c.name:classId}: ${fmtDate(date)}.`); }catch(e){}
+  await saveDB(); render();
+}
+async function revokeAllAdvanceRegisters(){
+  const list = advanceRegisters(classTeacherClasses().map(c=>c.id));
+  if(!list.length) return;
+  if(!confirm(`Revoke ${list.length} register(s) that were marked for days that have not come yet?`)) return;
+  list.forEach(r=>{
+    if(r.date <= todayStr(0)) return;
+    if(DB.attendance[r.classId]) delete DB.attendance[r.classId][r.date];
+    if(DB.attendanceMeta && DB.attendanceMeta[r.classId]) delete DB.attendanceMeta[r.classId][r.date];
+  });
+  try{ logAudit('Advance registers revoked', `${list.length} register(s) for days not yet arrived.`); }catch(e){}
+  await saveDB(); render();
+}
 /* Move the register one school day back or forward (weekends are skipped; can't go past today). */
 function stepAttendanceDay(dir){
   let d = view.date || todayStr(0);
@@ -5479,6 +5523,7 @@ function stepAttendanceDay(dir){
   window.scrollTo({top:0});
 }
 async function markAttendance(classId, date, studentId, status){
+  if(date > todayStr(0)){ alert('This day has not come yet — the register can only be marked on the day itself (or later). Registers cannot be marked in advance.'); return; }
   if(isWeekendDate(date)){ alert('Attendance is not taken on weekends.'); return; }
   if(isHoliday(date)){ alert('This date is marked as a holiday — no register is taken.'); return; }
   if(!DB.attendance[classId]) DB.attendance[classId] = {};
@@ -5491,6 +5536,7 @@ async function markAttendance(classId, date, studentId, status){
 }
 /* One click marks the whole class present for the chosen date (a single save). */
 async function markAllPresent(classId, date){
+  if(date > todayStr(0)){ alert('This day has not come yet — the register can only be marked on the day itself (or later). Registers cannot be marked in advance.'); return; }
   if(isWeekendDate(date)){ alert('Attendance is not taken on weekends.'); return; }
   if(isHoliday(date)){ alert('This date is marked as a holiday — no register is taken.'); return; }
   const roster = studentsOf(classId);
