@@ -624,6 +624,8 @@
   .rc-summary .l{font-size:10.5px; color:var(--slate); text-transform:uppercase;}
   .rc-sign{display:flex; justify-content:space-between; margin-top:50px;}
   .rc-sign div{width:42%; text-align:center; border-top:1px solid var(--ink); padding-top:6px; font-size:11.5px; color:var(--slate);}
+  /* Report card: no lines above the signature names (the fee receipt keeps its line). */
+  .rc-sign.no-lines div{border-top:none;}
 
   /* ---------- Print timetable ----------
      Own wrapper (not .rc-page) so a timetable's print styling — compact type, tight padding,
@@ -8382,7 +8384,7 @@ function buildReportCardHTML(studentId){
           <tr style="font-weight:700;"><td>Balance due</td><td class="mono">GHS ${balanceDue.toFixed(2)}</td></tr>
         </tbody>
       </table>` : ''}
-      <div class="rc-sign">
+      <div class="rc-sign no-lines">
         <div>
           ${classTeacherUser && classTeacherUser.signature ? `<img src="${classTeacherUser.signature}" style="width:150px;height:40px;object-fit:contain;display:block;margin:0 auto 4px;">` : '<div style="height:44px;"></div>'}
           Class Teacher
