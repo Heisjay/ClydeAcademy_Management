@@ -8177,7 +8177,7 @@ function buildReportCardHTML(studentId){
   const headUser = DB.headTeacherUsername ? userByUsername(DB.headTeacherUsername) : null;
   const termLabel = TERM_NAMES[(DB.term?.termNumber||1)-1] || '1st Term';
   const photoHTML = s.photo
-    ? `<img src="${s.photo}" style="width:64px;height:64px;border-radius:50%;object-fit:cover;border:1px solid var(--line);">`
+    ? `<img src="${s.photo}" loading="eager" decoding="sync" style="width:64px;height:64px;border-radius:50%;object-fit:cover;border:1px solid var(--line);">`
     : `<div class="avatar" style="width:64px;height:64px;background:var(--ink);color:var(--brass-soft);">${s.name.split(' ').map(w=>w[0]).slice(0,2).join('')}</div>`;
   const billTotal = billTotalForClass(cls);
   const arrears = Number(s.arrears)||0;
@@ -8256,14 +8256,29 @@ function buildReportCardHTML(studentId){
     </div>
   `;
 }
+/* Photos, crests and signatures are embedded images. The browser decodes them a moment after they are
+   inserted, and with a whole class that takes longer — printing straight away captured the pages before
+   the photos were ready, so they came out blank. Wait until every image in the print area has loaded
+   (with a safety limit so a bad image can never block printing), then print. Display-only: no data is read or changed. */
+async function printWhenImagesReady(){
+  const imgs = Array.from(document.querySelectorAll('#print-area img'));
+  const ready = Promise.all(imgs.map(img=>{
+    if(img.complete && img.naturalWidth>0) return (img.decode ? img.decode().catch(()=>{}) : null);
+    return new Promise(res=>{ img.addEventListener('load', res, {once:true}); img.addEventListener('error', res, {once:true}); })
+      .then(()=> img.decode ? img.decode().catch(()=>{}) : null);
+  }));
+  await Promise.race([ready, new Promise(res=>setTimeout(res, 15000))]);
+  await new Promise(res=>requestAnimationFrame(()=>requestAnimationFrame(res)));
+  window.print();
+}
 function printReportCard(studentId){
   document.getElementById('print-area').innerHTML = buildReportCardHTML(studentId);
-  window.print();
+  printWhenImagesReady();
 }
 function printClassReportCards(studentIds){
   const ids = typeof studentIds === 'string' ? JSON.parse(studentIds) : studentIds;
   document.getElementById('print-area').innerHTML = ids.map(id=>buildReportCardHTML(id)).join('');
-  window.print();
+  printWhenImagesReady();
 }
 
 /* Warn before closing/reloading the tab while changes haven't reached the cloud yet — this is the
