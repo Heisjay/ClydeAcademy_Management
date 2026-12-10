@@ -3733,14 +3733,15 @@ function renderNav(){
   const hidden = hiddenTabs();
   const items = all.filter(i=>tabIsLocked(i.id) || !hidden.has(i.id));
   const gear = `<span class="ic">&#9881;</span>`;
+  const regDot = (registersDueToday().length || missedRegistersForMe().length) ? ' <span title="Register not taken" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#e5533d;margin-left:4px;vertical-align:middle;"></span>' : '';
   document.getElementById('nav-items').innerHTML = items.map(i=>`
     <button class="nav-item ${view.page===i.id?'active':''}" onclick="goTo('${i.id}')">
-      <span class="ic">${i.ic}</span> ${i.label}
+      <span class="ic">${i.ic}</span> ${i.label}${i.id==='attendance'?regDot:''}
     </button>`).join('') + `<button class="nav-item" style="opacity:.75;" onclick="openTabPicker()">${gear} ${hidden.size?`Tabs (${hidden.size} hidden)`:'Hide / show tabs'}</button>`
     + (isStandalone() ? '' : `<button class="nav-item" style="opacity:.75;" onclick="installApp()"><span class="ic">&#128241;</span> Install app</button>`);
   document.getElementById('bottom-nav').innerHTML = items.map(i=>`
     <button class="${view.page===i.id?'active':''}" onclick="goTo('${i.id}')">
-      <span class="ic">${i.ic}</span>${i.label}
+      <span class="ic">${i.ic}</span>${i.label}${i.id==='attendance'?regDot:''}
     </button>`).join('') + `<button onclick="openTabPicker()">${gear}Tabs</button>` + (isStandalone() ? '' : `<button onclick="installApp()"><span class="ic">&#128241;</span>Install</button>`);
 }
 function openTabPicker(){
@@ -3894,7 +3895,7 @@ function renderCore(){
     `;
     return;
   }
-  if(view.studentId) { el.innerHTML = renderStudentDetail(view.studentId); return; }
+  if(view.studentId) { el.innerHTML = renderStudentDetail(view.studentId); injectRegisterReminder(); return; }
   switch(view.page){
     case 'dashboard': el.innerHTML = renderDashboard(); break;
     case 'students': el.innerHTML = renderStudents(); break;
@@ -3913,6 +3914,83 @@ function renderCore(){
     default: el.innerHTML = session.role==='Parent' ? renderParentPortal() : renderDashboard();
   }
   injectGlobalBackButton();
+  injectRegisterReminder();
+}
+/* ---- Register reminder (display only — nothing is saved by showing it) ----
+   A class teacher whose register for today hasn't been taken sees a banner on every page, a red dot on
+   the Attendance tab, and a pop-up once when they sign in. It goes away by itself once the register
+   is taken, and never appears on weekends, holidays, or when the system is not in term/vacation use. */
+function registersDueToday(){
+  if(!session || session.role!=='Teacher') return [];
+  if(DB.systemStatus==='inactive') return [];
+  const today = todayStr(0);
+  if(isWeekendDate(today) || isHoliday(today)) return [];
+  return classTeacherClasses().filter(c=>{
+    if(!studentsOf(c.id).length) return false;
+    const rec = (DB.attendance[c.id] && DB.attendance[c.id][today]) || {};
+    return Object.keys(rec).length===0;
+  });
+}
+/* Past school days (this term) on which a class teacher's register was never taken — oldest first.
+   Same rule the Staff Activity "Not taken" flag uses: school days before today that were open and have no entries. */
+function missedRegisterDays(classId){
+  const today = todayStr(0), out = [];
+  schoolDaysSoFar().forEach(({date})=>{
+    if(date>=today) return;
+    if(statusOnDate(date)==='inactive') return;
+    const rec = DB.attendance[classId] && DB.attendance[classId][date];
+    if(!rec || !Object.keys(rec).length) out.push(date);
+  });
+  return out;
+}
+function missedRegistersForMe(){
+  if(!session || session.role!=='Teacher' || DB.systemStatus==='inactive') return [];
+  const out = [];
+  classTeacherClasses().forEach(c=>{
+    if(!studentsOf(c.id).length) return;
+    const days = missedRegisterDays(c.id);
+    if(days.length) out.push({ cls:c, days });
+  });
+  return out;
+}
+function goTakeRegister(classId, date){
+  view.classId = classId; view.date = date || todayStr(0);
+  goTo('attendance');
+}
+/* Small panel for the Attendance page: the earlier days still unmarked for the selected class. */
+function missedDaysPanel(classId){
+  if(!session || session.role==='Parent') return '';
+  const days = missedRegisterDays(classId);
+  if(!days.length) return '';
+  const shown = days.slice(0, 10);
+  return `<div class="crud-box" style="flex-wrap:wrap;gap:8px;border-color:var(--brick);background:#FBEAE8;align-items:center;">
+    <span style="flex-basis:100%;font-size:13px;"><b style="color:var(--brick);">&#9873; ${days.length} earlier day${days.length===1?'':'s'} not marked</b> <span style="color:var(--slate);">— tap a date to take that day's register.</span></span>
+    ${shown.map(d=>`<button class="btn-small ${d===view.date?'brass':''}" onclick="view.date='${d}'; render()">${fmtDate(d)}</button>`).join('')}
+    ${days.length>shown.length ? `<span style="font-size:12px;color:var(--slate);">+ ${days.length-shown.length} more</span>` : ''}
+  </div>`;
+}
+function injectRegisterReminder(){
+  const due = registersDueToday();
+  const missed = missedRegistersForMe();
+  const old = document.getElementById('register-reminder'); if(old) old.remove();
+  const el = document.getElementById('main-content');
+  if((!due.length && !missed.length) || !el || view.page==='attendance') return;
+  const box = document.createElement('div');
+  box.id = 'register-reminder';
+  box.style.cssText = 'margin-bottom:14px;padding:12px 14px;border:1.5px solid var(--brick);background:#FBEAE8;border-radius:10px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;';
+  const missedLine = missed.length ? `<br><span style="color:var(--ink);">${missed.map(m=>`${m.cls.name}: ${m.days.length} earlier day${m.days.length===1?'':'s'} not marked`).join('; ')}.</span>` : '';
+  box.innerHTML = `<div style="flex:1;min-width:220px;font-size:13.5px;"><b style="color:var(--brick);">&#9873; ${due.length?'Register not taken today':'Earlier registers not marked'}</b>${due.length?`<br><span style="color:var(--ink);">${due.map(c=>c.name).join(', ')} — please mark today's attendance.</span>`:''}${missedLine}</div>`
+    + due.map(c=>`<button class="btn-small brass" onclick="goTakeRegister('${c.id}')">Take register${due.length>1?' — '+c.name:''}</button>`).join('')
+    + missed.map(m=>`<button class="btn-small" onclick="goTakeRegister('${m.cls.id}','${m.days[0]}')">Mark missed days${missed.length>1?' — '+m.cls.name:''}</button>`).join('');
+  el.insertBefore(box, el.firstElementChild);
+  // One friendly pop-up per sign-in, so it is not missed.
+  try{
+    if(!sessionStorage.getItem('registerPrompted:'+session.username)){
+      sessionStorage.setItem('registerPrompted:'+session.username, '1');
+      const msg = (due.length ? "Today's register for "+due.map(c=>c.name).join(', ')+" has not been taken yet." : '') + (missed.length ? (due.length?'\n':'')+"There are also earlier days still unmarked." : '');
+      if(confirm("Good day! "+msg+"\n\nOpen the register now?")){ if(due.length) goTakeRegister(due[0].id); else goTakeRegister(missed[0].cls.id, missed[0].days[0]); }
+    }
+  }catch(e){}
 }
 /* A single global Back button, injected in front of whatever the current page just rendered,
    rather than hand-added to every renderX() function. Only shows once there's somewhere to go
@@ -5290,7 +5368,9 @@ function renderAttendance(){
       ${classes.length>1 ? `<select onchange="view.classId=this.value; render()">
         ${classes.map(c=>`<option value="${c.id}" ${c.id===view.classId?'selected':''}>${c.name}</option>`).join('')}
       </select>` : ''}
+      <button class="btn-small" onclick="stepAttendanceDay(-1)" title="Previous school day">&larr; Previous day</button>
       <input type="date" value="${view.date}" onchange="view.date=this.value; render()">
+      <button class="btn-small" onclick="stepAttendanceDay(1)" ${view.date>=todayStr(0)?'disabled style="opacity:.45;cursor:not-allowed;"':''} title="Next school day">Next day &rarr;</button>
       ${!isHoliday(view.date) && roster.length ? `<button class="btn-small brass" onclick="markAllPresent('${cls.id}','${view.date}')">&#10003; All present</button>` : ''}
       ${isHoliday(view.date) ? '' : `<button class="btn-small" onclick="setHoliday('${view.date}')">&#127881; Mark as holiday</button>`}
       ${session.role==='Admin' ? `<button class="btn-small" onclick="view.midOpen=!view.midOpen; view.midFrom=view.midFrom||view.date; view.midTo=view.midTo||view.date; render()">&#128197; Mid-term break</button>` : ''}
@@ -5305,6 +5385,8 @@ function renderAttendance(){
       <button class="btn-ghost" onclick="view.midOpen=false; render()">Cancel</button>
     </div>`; })() : ''}
     ${weekendNote}
+    ${attendanceCalendarHTML(cls.id)}
+    ${missedDaysPanel(cls.id)}
     ${isHoliday(view.date) ? (()=>{ const h = holidayInfo(view.date); return `<div class="panel" style="border-color:var(--brass);background:#FBF3DC;"><div class="panel-body" style="padding:18px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
         <span style="font-size:30px;">&#127881;</span>
         <div style="flex:1;min-width:200px;"><div style="font-weight:700;font-size:16px;">Holiday — ${h.name}</div>
@@ -5334,8 +5416,65 @@ function renderAttendance(){
           </div>
         </div>`;
       }).join('')}
+      <div style="display:flex;justify-content:space-between;gap:8px;margin-top:14px;flex-wrap:wrap;">
+        <button class="btn-small" onclick="stepAttendanceDay(-1)">&larr; Previous day</button>
+        <button class="btn-small brass" onclick="stepAttendanceDay(1)" ${view.date>=todayStr(0)?'disabled style="opacity:.45;cursor:not-allowed;"':''}>Next day &rarr;</button>
+      </div>
     </div></div>`}
   `;
+}
+/* Colour calendar for the register: green = taken, red = school day not taken, gold = holiday,
+   grey = weekend / before term / future. Tap a day to open it. Display only — reads attendance, saves nothing. */
+function attendanceCalendarHTML(classId){
+  const today = todayStr(0);
+  if(!view.calMonth) view.calMonth = (view.date||today).slice(0,7);
+  const [y,m] = view.calMonth.split('-').map(Number);
+  const first = new Date(y, m-1, 1);
+  const daysIn = new Date(y, m, 0).getDate();
+  const lead = (first.getDay()+6)%7; // Monday-first
+  const termStart = termStartMonday();
+  const monthName = first.toLocaleString('en-GB',{month:'long', year:'numeric'});
+  const heads = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(h=>`<div style="font-size:10.5px;color:var(--slate);text-align:center;font-weight:600;">${h}</div>`).join('');
+  let cells = '', marked = 0, missed = 0;
+  for(let i=0;i<lead;i++) cells += '<div></div>';
+  for(let day=1; day<=daysIn; day++){
+    const d = `${y}-${String(m).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+    const rec = DB.attendance[classId] && DB.attendance[classId][d];
+    const taken = !!(rec && Object.keys(rec).length);
+    const weekend = isWeekendDate(d);
+    let bg='#EEF0F4', fg='var(--slate)', tip='';
+    if(weekend){ tip='Weekend'; }
+    else if(isHoliday(d)){ bg='#F4EAD2'; fg='#8a6a1c'; tip='Holiday'; }
+    else if(taken){ bg='var(--sage-soft)'; fg='#2f6b47'; tip='Register taken'; marked++; }
+    else if(d<=today && d>=termStart && statusOnDate(d)!=='inactive'){ bg='#FBEAE8'; fg='var(--brick)'; tip='Not marked'; }
+    else { tip = d>today ? 'Upcoming' : ''; }
+    const sel = d===view.date ? 'outline:2.5px solid var(--ink);' : (d===today ? 'outline:2px dashed var(--brass);' : '');
+    cells += `<button type="button" title="${tip}" ${weekend?'disabled':''} onclick="view.date='${d}'; render()" style="aspect-ratio:1;border:none;border-radius:8px;background:${bg};color:${fg};font-weight:700;font-size:13px;cursor:${weekend?'default':'pointer'};${sel}">${day}${taken?'<div style="font-size:9px;line-height:1;">&#10003;</div>':''}</button>`;
+  }
+  const legend = (c,t)=>`<span style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--slate);"><span style="width:12px;height:12px;border-radius:3px;background:${c};border:1px solid var(--line);"></span>${t}</span>`;
+  return `<div class="panel"><div class="panel-body" style="padding-top:14px;padding-bottom:14px;max-width:460px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+      <button class="btn-small" onclick="stepCalMonth(-1)">&larr;</button>
+      <b style="font-size:14px;">${monthName}</b>
+      <button class="btn-small" onclick="stepCalMonth(1)">&rarr;</button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:5px;">${heads}${cells}</div>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px;">${legend('var(--sage-soft)','Marked')}${legend('#FBEAE8','Not marked')}${legend('#F4EAD2','Holiday')}${legend('#EEF0F4','Weekend / other')}</div>
+  </div></div>`;
+}
+function stepCalMonth(dir){
+  const [y,m] = (view.calMonth||todayStr(0).slice(0,7)).split('-').map(Number);
+  const d = new Date(y, m-1+dir, 1);
+  view.calMonth = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
+  render();
+}
+/* Move the register one school day back or forward (weekends are skipped; can't go past today). */
+function stepAttendanceDay(dir){
+  let d = view.date || todayStr(0);
+  do { d = addDays(d, dir); } while(isWeekendDate(d));
+  if(d > todayStr(0)) return;
+  view.date = d; view.calMonth = d.slice(0,7); render();
+  window.scrollTo({top:0});
 }
 async function markAttendance(classId, date, studentId, status){
   if(isWeekendDate(date)){ alert('Attendance is not taken on weekends.'); return; }
