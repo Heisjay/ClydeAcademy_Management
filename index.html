@@ -3073,7 +3073,7 @@ function overallAverage(studentId){
 }
 /* Attendance is counted from the day the school reopened (the term's start date) up to today (or the
    vacation date, once it has passed). EVERY school day in that stretch counts in the "out of" total —
-   Monday to Friday, except holidays and days the system was set to inactive — whether or not a register
+   Monday to Friday, except holidays — whether or not a register
    was entered. A day with no mark for a student (register not taken, or before they were added) is
    credited as present; only days marked Absent count against them. Calculation only: nothing is saved. */
 function attendanceDaysSinceReopening(classId){
@@ -3085,7 +3085,7 @@ function attendanceDaysSinceReopening(classId){
   if(end > today) end = today;
   const keys = [];
   for(let d = sess.startDate; d <= end; d = addDays(d, 1)){
-    if(isWeekendDate(d) || isHoliday(d) || statusOnDate(d)==='inactive') continue;
+    if(isWeekendDate(d) || isHoliday(d)) continue; // only weekends and entered holidays are skipped
     keys.push(d);
   }
   return { days, keys };
@@ -7833,6 +7833,7 @@ function renderStaff(){
             <input type="date" id="term-reopening" value="${term.reopeningDate||''}"></div>
           <button class="btn-small brass" onclick="saveTermSetup()">Save term setup</button>
         </div>
+        <p style="margin:10px 0 0;font-size:12px;color:var(--slate);"><b>Attendance is counted from <span class="mono">${fmtDate(term.startDate)}, ${term.startDate.slice(0,4)}</span></b> — ${(()=>{ const c=DB.classes[0]; return c ? attendanceDaysSinceReopening(c.id).keys.length : 0; })()} school days so far (weekends and holidays left out). If this isn't the day school reopened, change the Term start date above.</p>
         <p style="margin:10px 0 0;font-size:12px;color:var(--slate);">Term ends <span class="mono">${fmtDate(termEndDate)}, ${termEndDate.slice(0,4)}</span> · attendance and report cards use this range.<br>
           Weekly marks: Weeks 1–${acadN} (to <span class="mono">${fmtDate(acadEndDate)}</span>)${examWeeksN>0 ? ` · Weeks ${acadN+1}–${termWeeksN} (${examWeeksN} week${examWeeksN===1?'':'s'}) are for exams &amp; records, with no weekly marks.` : '.'}<br>
           Report cards show vacation: <span class="mono">${fmtDate(vacShown)}</span>${term.vacationDate ? '' : ' (end of term, until you set a date)'} · reopening: <span class="mono">${term.reopeningDate ? fmtDate(term.reopeningDate)+', '+term.reopeningDate.slice(0,4) : 'not set yet'}</span>.</p>
