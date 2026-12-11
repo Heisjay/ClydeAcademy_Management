@@ -643,6 +643,10 @@
     /* Named page so only timetables (via page:tt-landscape above) print landscape — report
        cards keep the default portrait page. Landscape's extra width plus the smaller type
        below is what keeps a whole timetable — even a combined multi-class one — on one sheet. */
+    /* No page margin => the browser has no room to print its own header/footer (the site link, page
+       title, date and page numbers). The report card carries its own margin as padding instead. */
+    @page{ margin:0; }
+    .rc-page{ padding:13mm 14mm; box-sizing:border-box; }
     @page tt-landscape{ size: landscape; margin:10mm; }
     .tt-page table.tt-grid{ font-size:9px; }
     .tt-page table.tt-grid th, .tt-page table.tt-grid td{ padding:3px 4px; line-height:1.15; }
@@ -3067,39 +3071,33 @@ function overallAverage(studentId){
   const sum = sixSubjectSummary(st.classId, studentId);
   return sum.subjects.length ? sum.average : null;
 }
-function attendanceRate(studentId, classId){
+/* Attendance is counted from the day the school reopened (the active term's start date), for every
+   student in the class — not from the day the student was added. Every school day since reopening on
+   which the class register was taken counts in the "out of" total; a day with no mark for a particular
+   student (e.g. before they were added) is credited as present. This is a calculation only — nothing is
+   written to the saved data. */
+function attendanceDaysSinceReopening(classId){
   const days = DB.attendance[classId] || {};
-  let keys = Object.keys(days).filter(d=>!isWeekendDate(d) && !isHoliday(d));
+  const today = todayStr(0);
+  let keys = Object.keys(days).filter(d=>!isWeekendDate(d) && !isHoliday(d) && d<=today
+    && days[d] && Object.keys(days[d]).length && statusOnDate(d)!=='inactive');
   const sess = activeSession();
   if(sess.startDate){
     const start = sess.startDate;
     const end = addDays(sess.startDate, sess.weeks * 7);
     keys = keys.filter(d=> d>=start && d<=end);
   }
-  if(!keys.length) return null;
-  let present=0, count=0;
-  keys.forEach(d=>{
-    const status = days[d][studentId];
-    if(status){ count++; if(status!=='absent') present++; }
-  });
-  return count ? Math.round((present/count)*100) : null;
+  return { days, keys };
 }
-/* Raw "X out of Y" attendance count over the active session (term or vacation), for the report card. */
 function attendanceCounts(studentId, classId){
-  const days = DB.attendance[classId] || {};
-  let keys = Object.keys(days).filter(d=>!isWeekendDate(d) && !isHoliday(d));
-  const sess = activeSession();
-  if(sess.startDate){
-    const start = sess.startDate;
-    const end = addDays(sess.startDate, sess.weeks * 7);
-    keys = keys.filter(d=> d>=start && d<=end);
-  }
-  let present=0, count=0;
-  keys.forEach(d=>{
-    const status = days[d][studentId];
-    if(status){ count++; if(status!=='absent') present++; }
-  });
-  return { present, total: count };
+  const { days, keys } = attendanceDaysSinceReopening(classId);
+  let present=0;
+  keys.forEach(d=>{ if(days[d][studentId] !== 'absent') present++; });
+  return { present, total: keys.length };
+}
+function attendanceRate(studentId, classId){
+  const c = attendanceCounts(studentId, classId);
+  return c.total ? Math.round((c.present/c.total)*100) : null;
 }
 function classAvgAttendanceToday(classId){
   const d = todayStr(0);
