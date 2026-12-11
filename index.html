@@ -3071,28 +3071,29 @@ function overallAverage(studentId){
   const sum = sixSubjectSummary(st.classId, studentId);
   return sum.subjects.length ? sum.average : null;
 }
-/* Attendance is counted from the day the school reopened (the active term's start date), for every
-   student in the class — not from the day the student was added. Every school day since reopening on
-   which the class register was taken counts in the "out of" total; a day with no mark for a particular
-   student (e.g. before they were added) is credited as present. This is a calculation only — nothing is
-   written to the saved data. */
+/* Attendance is counted from the day the school reopened (the term's start date) up to today (or the
+   vacation date, once it has passed). EVERY school day in that stretch counts in the "out of" total —
+   Monday to Friday, except holidays and days the system was set to inactive — whether or not a register
+   was entered. A day with no mark for a student (register not taken, or before they were added) is
+   credited as present; only days marked Absent count against them. Calculation only: nothing is saved. */
 function attendanceDaysSinceReopening(classId){
   const days = DB.attendance[classId] || {};
-  const today = todayStr(0);
-  let keys = Object.keys(days).filter(d=>!isWeekendDate(d) && !isHoliday(d) && d<=today
-    && days[d] && Object.keys(days[d]).length && statusOnDate(d)!=='inactive');
   const sess = activeSession();
-  if(sess.startDate){
-    const start = sess.startDate;
-    const end = addDays(sess.startDate, sess.weeks * 7);
-    keys = keys.filter(d=> d>=start && d<=end);
+  const today = todayStr(0);
+  let end = addDays(sess.startDate, sess.weeks * 7 - 1);
+  if(DB.systemStatus!=='vacation' && DB.term && DB.term.vacationDate) end = DB.term.vacationDate; // the term runs to the vacation date once it is set
+  if(end > today) end = today;
+  const keys = [];
+  for(let d = sess.startDate; d <= end; d = addDays(d, 1)){
+    if(isWeekendDate(d) || isHoliday(d) || statusOnDate(d)==='inactive') continue;
+    keys.push(d);
   }
   return { days, keys };
 }
 function attendanceCounts(studentId, classId){
   const { days, keys } = attendanceDaysSinceReopening(classId);
   let present=0;
-  keys.forEach(d=>{ if(days[d][studentId] !== 'absent') present++; });
+  keys.forEach(d=>{ if(!(days[d] && days[d][studentId]==='absent')) present++; });
   return { present, total: keys.length };
 }
 function attendanceRate(studentId, classId){
