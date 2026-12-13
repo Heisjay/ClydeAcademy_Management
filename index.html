@@ -724,9 +724,6 @@
     font-family:'Cinzel',serif; font-weight:700; color:#f6eefa; font-size:4.3cqw; letter-spacing:.05em; white-space:nowrap;}
   .cert-page .cert-date{position:absolute; left:74%; width:18.6%; bottom:10.2%; text-align:center;
     font-family:'Playfair Display',serif; font-style:italic; font-weight:600; color:#2b0c3a; font-size:1.9cqw; white-space:nowrap;}
-  .cert-page .cert-photo{position:absolute; left:46.3%; top:38.3%; width:6.4%; aspect-ratio:1; overflow:hidden; border-radius:50%; background:#fff;
-    box-shadow:0 0 0 .25cqw #c9a24a, 0 0 0 .4cqw #fdf0df, 0 0 0 .55cqw #5f1e5e;}
-  .cert-page .cert-photo img{width:100%; height:100%; object-fit:cover; object-position:center 20%; display:block;}
   .cert-page .cert-sign{position:absolute; left:23%; width:19.4%; bottom:10.4%; height:7%; display:flex; align-items:flex-end; justify-content:center;}
   .cert-page .cert-sign img{max-width:100%; max-height:100%; object-fit:contain; display:block; mix-blend-mode:multiply; filter:contrast(1.15) brightness(1.06);}
   .cert-prev-wrap{max-width:780px; border-radius:10px; overflow:hidden; box-shadow:0 6px 24px rgba(22,33,62,.22); border:1px solid var(--line);}
@@ -8549,7 +8546,6 @@ function certHTML(r, preview){
     <img class="cert-bg" src="${CERT_BG}" alt="">
     <div class="cert-logo">${crest ? `<img src="${crest}" alt="">` : `<span>${certEsc(schoolInitials(DB.school && DB.school.name))}</span>`}</div>
     <div class="cert-name" style="font-size:${fs.toFixed(2)}cqw;">${certEsc(name)}</div>
-    ${r.s.photo ? `<div class="cert-photo"><img src="${r.s.photo}" alt=""></div>` : ''}
     <div class="cert-pos">${ordinal(r.rank).toUpperCase()} POSITION</div>
     <div class="cert-sign">${head && head.signature ? `<img src="${head.signature}" alt="">` : ''}</div>
     <div class="cert-date">${certEsc(certDateText(certSel.date))}</div>
