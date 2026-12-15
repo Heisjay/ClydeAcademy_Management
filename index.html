@@ -8081,10 +8081,6 @@ service cloud.firestore {
 
     <div class="panel"><div class="panel-head"><h3>Existing accounts</h3></div>
       <div class="panel-body">
-        <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:0 0 12px;padding:10px 12px;border:1.5px solid var(--line);border-radius:8px;background:var(--paper-dim);cursor:pointer;">
-          <input type="checkbox" ${DB.school && DB.school.showSigOnReports ? 'checked' : ''} onchange="setShowSigOnReports(this.checked)">
-          <span><b>Show signatures on printed report cards</b><br><span style="font-size:12px;color:var(--slate);">Off by default &mdash; report cards print with a blank space so teachers can sign by hand. Uploaded signatures are kept either way.</span></span>
-        </label>
         <input type="file" id="staff-sig-upload" accept="image/*" style="display:none;">
         ${DB.users.map((u,i)=>{
           const home = DB.classes.filter(c=>c.classTeacher===u.username).map(c=>c.name);
@@ -8387,12 +8383,6 @@ async function uploadStaffSignature(username, file){
     render();
   }catch(e){ alert('Could not read that image \u2014 please try another file.'); }
 }
-async function setShowSigOnReports(on){
-  if(!DB.school) DB.school = { name:'Clyde Academy', crest:null };
-  DB.school.showSigOnReports = !!on;
-  await saveDB();
-  render();
-}
 async function removeStaffSignature(username){
   const u = DB.users.find(x=>x.username===username);
   if(!u || !u.signature) return;
@@ -8432,7 +8422,6 @@ function buildReportCardHTML(studentId){
   const classTeacherUser = cls.classTeacher ? userByUsername(cls.classTeacher) : null;
   const headUser = DB.headTeacherUsername ? userByUsername(DB.headTeacherUsername) : null;
   const termLabel = TERM_NAMES[(DB.term?.termNumber||1)-1] || '1st Term';
-  const showSig = !!(DB.school && DB.school.showSigOnReports);
   const photoHTML = s.photo
     ? `<img src="${s.photo}" loading="eager" decoding="sync" style="width:64px;height:64px;border-radius:50%;object-fit:cover;border:1px solid var(--line);">`
     : `<div class="avatar" style="width:64px;height:64px;background:var(--ink);color:var(--brass-soft);">${s.name.split(' ').map(w=>w[0]).slice(0,2).join('')}</div>`;
@@ -8502,11 +8491,11 @@ function buildReportCardHTML(studentId){
       </table>` : ''}
       <div class="rc-sign no-lines">
         <div>
-          ${showSig && classTeacherUser && classTeacherUser.signature ? `<img src="${classTeacherUser.signature}" style="width:150px;height:40px;object-fit:contain;display:block;margin:0 auto 4px;">` : '<div style="height:44px;"></div>'}
+          ${classTeacherUser && classTeacherUser.signature ? `<img src="${classTeacherUser.signature}" style="width:150px;height:40px;object-fit:contain;display:block;margin:0 auto 4px;">` : '<div style="height:44px;"></div>'}
           Class Teacher
         </div>
         <div>
-          ${showSig && headUser && headUser.signature ? `<img src="${headUser.signature}" style="width:150px;height:40px;object-fit:contain;display:block;margin:0 auto 4px;">` : '<div style="height:44px;"></div>'}
+          ${headUser && headUser.signature ? `<img src="${headUser.signature}" style="width:150px;height:40px;object-fit:contain;display:block;margin:0 auto 4px;">` : '<div style="height:44px;"></div>'}
           Head Teacher
         </div>
       </div>
