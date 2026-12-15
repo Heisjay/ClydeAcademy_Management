@@ -8474,8 +8474,6 @@ function buildReportCardHTML(studentId){
           </tr>
         </tbody>
       </table>
-      <p style="margin:-10px 0 4px;font-size:11px;color:var(--slate);">Raw Score = the 4 core subjects + the 2 best other subjects. Total Marks = the marks of all ${sixSum.subjectsAll} subjects.</p>
-      ${sixSum.gradedAll && (sixSum.gradedAll<sixSum.subjectsAll || (sixSum.count && sixSum.count<6)) ? `<p style="margin:0 0 12px;font-size:11px;color:var(--brick);">${sixSum.gradedAll} of ${sixSum.subjectsAll} subjects have marks so far — the rest are not entered yet, so the totals above will change once they are.</p>` : ''}
       <div class="panel" style="box-shadow:none;margin-bottom:16px;"><div class="panel-body" style="padding-top:14px;">
         <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.05em;color:var(--slate);font-weight:600;margin-bottom:4px;">Teacher's remarks</div>
         <div style="font-size:13px;">${s.remark || '—'}</div>
