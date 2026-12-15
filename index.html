@@ -639,6 +639,8 @@
   @media print{
     body *{visibility:hidden;}
     #print-area, #print-area *{visibility:visible;}
+    /* Keep table shading, badges and colours when saving as PDF */
+    #print-area, #print-area *{ -webkit-print-color-adjust:exact; print-color-adjust:exact; }
     #print-area{display:block; position:absolute; left:0; top:0; width:100%;}
     /* Named page so only timetables (via page:tt-landscape above) print landscape — report
        cards keep the default portrait page. Landscape's extra width plus the smaller type
@@ -8506,7 +8508,18 @@ function buildReportCardHTML(studentId){
    inserted, and with a whole class that takes longer — printing straight away captured the pages before
    the photos were ready, so they came out blank. Wait until every image in the print area has loaded
    (with a safety limit so a bad image can never block printing), then print. Display-only: no data is read or changed. */
-async function printWhenImagesReady(){
+/* Tells the browser the paper for THIS print job (certificates: A4 landscape, report cards: A4 portrait),
+   so "Save as PDF" produces pages that open at the right size instead of a small certificate in the corner
+   of a portrait sheet. The style is removed again after printing. Display-only: no data is read or changed. */
+function setPrintPage(css){
+  let st = document.getElementById('print-page-style');
+  if(!st){ st = document.createElement('style'); st.id = 'print-page-style'; document.head.appendChild(st); }
+  st.textContent = css;
+}
+function clearPrintPage(){ const st = document.getElementById('print-page-style'); if(st) st.remove(); }
+window.addEventListener('afterprint', clearPrintPage);
+async function printWhenImagesReady(pageCss){
+  setPrintPage(pageCss || '@page{ size:A4 portrait; margin:0; }');
   const imgs = Array.from(document.querySelectorAll('#print-area img'));
   const ready = Promise.all(imgs.map(img=>{
     if(img.complete && img.naturalWidth>0) return (img.decode ? img.decode().catch(()=>{}) : null);
@@ -8581,7 +8594,7 @@ async function printCertificates(ids){
       new Promise(res=>setTimeout(res, 4000))
     ]);
   }catch(e){}
-  printWhenImagesReady();
+  printWhenImagesReady('@page{ size:A4 landscape; margin:0; }');
 }
 function renderCertificates(){
   const classes = session.role==='Admin' ? DB.classes : classTeacherClasses();
