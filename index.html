@@ -3033,7 +3033,8 @@ function subjectTypeLabel(type){
 /* The official grading set: the best 4 core subjects, plus the best two electives by score.
    raw = sum of the 6 subject totals out of 100 each.
    average = mean percentage across them. aggregate = sum of the 1–9 grade points of exactly 6 subjects
-   (4 core + 2 electives; lower = better, best possible = 6; a missing subject counts as 9). */
+   (4 core + 2 electives; lower = better, best possible = 6; a missing subject counts as 9).
+   If a class has fewer than 4 core subjects, the best remaining electives fill the empty core slots. */
 const CORE_SLOTS = 4, ELECTIVE_SLOTS = 2;
 function sixSubjectSummary(classId, studentId){
   const cls = classOf(classId);
@@ -3048,15 +3049,21 @@ function sixSubjectSummary(classId, studentId){
   // "best 6" total — a subject with nothing entered yet is left out entirely, not treated as a 0.
   // Counting it would both understate the raw total and overstate "Total Marks" (count x 100) as if
   // every chosen subject had already been fully graded.
-  const core = withScores(cls.subjects.filter(s=>s.type!=='elective' && s.type!=='nonacademic'))
+  const coreTyped = cls.subjects.filter(s=>s.type!=='elective' && s.type!=='nonacademic');
+  const core = withScores(coreTyped)
     .filter(s=>s.grand!==null)
     .sort((a,b)=>b.grand-a.grand)
     .slice(0,CORE_SLOTS);
-  const electives = withScores(cls.subjects.filter(s=>s.type==='elective'))
+  const electivesRanked = withScores(cls.subjects.filter(s=>s.type==='elective'))
     .filter(s=>s.grand!==null)
-    .sort((a,b)=>b.grand-a.grand)
-    .slice(0,ELECTIVE_SLOTS);
-  const chosen = [...core, ...electives];
+    .sort((a,b)=>b.grand-a.grand);
+  // A class (e.g. Basic 5) can have fewer than 4 subjects set up as core. The core part of the aggregate
+  // is still 4 subjects, so each core slot the class does not define is filled by the next-best elective.
+  // (A core subject that exists but has no mark yet is NOT filled this way — it counts as 9 until marked.)
+  const coreSlotsUndefined = Math.max(0, CORE_SLOTS - coreTyped.length);
+  const coreFillers = electivesRanked.slice(0, coreSlotsUndefined);
+  const electives = electivesRanked.slice(coreSlotsUndefined, coreSlotsUndefined + ELECTIVE_SLOTS);
+  const chosen = [...core, ...coreFillers, ...electives];
   if(!chosen.length) return { subjects:[], raw:null, average:null, aggregate:null, count:0, totalAll, gradedAll:gradedAll.length, subjectsAll };
   const raw = chosen.reduce((sum,s)=>sum+s.grand, 0);
   const average = Math.round(raw/chosen.length);
