@@ -5919,6 +5919,7 @@ function readinessFor(cls){
     if(noClass.length) issues.push('No class score: '+noClass.join(', '));
     if(partial.length) issues.push('Weeks missing: '+partial.join(', '));
     if(noExam.length) issues.push('No exam mark: '+noExam.join(', '));
+    if(!s.remark || !s.remark.trim()) issues.push('No class teacher\'s remark');
     return { s, issues, ready: issues.length===0 };
   });
 }
@@ -5933,7 +5934,7 @@ function renderReadiness(){
   const shown = readySel.onlyIssues ? rows.filter(r=>!r.ready) : rows;
   return `
     <div class="topbar"><div><div class="eyebrow">Reports</div><h1>Report Check</h1></div></div>
-    <p style="margin:0 0 12px;font-size:12.5px;color:var(--slate);">Before printing report cards, see which students still have something missing: profile details, class scores, or exam marks.</p>
+    <p style="margin:0 0 12px;font-size:12.5px;color:var(--slate);">Before printing report cards, see which students still have something missing: profile details, class scores, exam marks, or the class teacher's remark.</p>
     <div class="toolbar">
       ${classes.length>1 ? `<select onchange="readySel.classId=this.value; render()">${classes.map(c=>`<option value="${c.id}" ${c.id===cls.id?'selected':''}>${c.name}</option>`).join('')}</select>` : `<b>${cls.name}</b>`}
       <label style="display:flex;align-items:center;gap:5px;font-size:12.5px;color:var(--slate);"><input type="checkbox" ${readySel.onlyIssues?'checked':''} onchange="readySel.onlyIssues=this.checked; render()"> Only students with something missing</label>
