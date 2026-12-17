@@ -648,7 +648,14 @@
     /* No page margin => the browser has no room to print its own header/footer (the site link, page
        title, date and page numbers). The report card carries its own margin as padding instead. */
     @page{ margin:0; }
-    .rc-page{ padding:13mm 14mm; box-sizing:border-box; }
+    /* One report card = exactly one A4 page. The box is fixed to the page height (a hair under 297mm so
+       no blank page ever follows) and fitReportCardsToPage() scales the content down if it is taller. */
+    .rc-page{ padding:13mm 14mm; box-sizing:border-box; height:296mm; overflow:hidden; page-break-inside:avoid; break-inside:avoid; }
+    .rc-page .rc-head{ margin-bottom:10px; padding-bottom:10px; }
+    .rc-page .rc-meta{ margin-bottom:10px; gap:4px 20px; }
+    .rc-page .rc-table{ margin-bottom:10px; font-size:12px; }
+    .rc-page .rc-table th, .rc-page .rc-table td{ padding:4px 8px; }
+    .rc-page .rc-sign{ margin-top:24px; }
     @page tt-landscape{ size: landscape; margin:10mm; }
     .tt-page table.tt-grid{ font-size:9px; }
     .tt-page table.tt-grid th, .tt-page table.tt-grid td{ padding:3px 4px; line-height:1.15; }
@@ -1513,7 +1520,7 @@ function setAtConflictPath(obj, path, value){
 }
 // A short, readable label for a conflict path, e.g. "students[s12].guardian" -> "Students / guardian".
 const CONFLICT_SECTION_LABELS = { students:'Students', users:'Staff/Parent accounts', classes:'Classes',
-  gradebook:'Gradebook', attendance:'Attendance', billItems:'Fees/Bill items', term:'Term setup',
+  gradebook:'Gradebook', attendance:'Attendance', billItems:'Fees/Bill items', nextBillItems:'Next term bill items', term:'Term setup',
   school:'School settings', announcements:'Announcements', timetable:'Timetable', vacation:'Vacation' };
 function friendlyConflictPath(path){
   const head = path.split(/[.\[]/)[0];
@@ -1987,7 +1994,7 @@ function recoverIntoCurrent(work, backups){
   return stats;
 }
 const RECOVER_LABELS = { users:'staff/parent accounts', students:'students', classes:'classes / subject assignments', gradebook:'marks and scores', attendance:'attendance entries',
-  attendanceMeta:'attendance records', weeklyMeta:'weekly-entry records', billItems:'fee items', announcements:'announcements', timetable:'timetable entries', timetableSlots:'timetable periods',
+  attendanceMeta:'attendance records', weeklyMeta:'weekly-entry records', billItems:'fee items', nextBillItems:'next term fee items', announcements:'announcements', timetable:'timetable entries', timetableSlots:'timetable periods',
   morningTimetable:'morning timetable entries', mock:'mock exam entries', auditLog:'activity-log entries', wardRequests:'parent requests', school:'school settings', term:'term settings' };
 function recoverSummary(stats){
   const rows = Object.keys(stats.count).filter(k=>stats.count[k]>0).sort((a,b)=>stats.count[b]-stats.count[a]);
@@ -2166,6 +2173,23 @@ function classLevelLabel(cls){
 function billItemsForClass(cls){
   const cat = billCategoryForClass(cls);
   return (DB.billItems && DB.billItems[cat]) || [];
+}
+/* Next term's bill (entered on the last day of school) is kept apart from the current term's bill so the
+   system can work out what each student still owes THIS term (their arrears) and add next term's bill on top. */
+function nextBillItemsForClass(cls){
+  const cat = billCategoryForClass(cls);
+  return (DB.nextBillItems && DB.nextBillItems[cat]) || [];
+}
+function nextBillTotalForClass(cls){
+  return nextBillItemsForClass(cls).reduce((sum,it)=>sum+(Number(it.price)||0), 0);
+}
+/* Arrears, worked out automatically: what the student still owes on this term's bill (plus any amount
+   brought forward from before) after every payment recorded so far. Updates as payments come in. */
+function autoArrearsOf(s){
+  const cls = classOf(s.classId);
+  const payable = (cls ? billTotalForClass(cls) : 0) + (Number(s.arrears)||0);
+  const paid = (s.payments||[]).reduce((t,p)=>t+(Number(p.amount)||0), 0);
+  return Math.max(0, Math.round((payable - paid)*100)/100);
 }
 function billTotalForClass(cls){
   return billItemsForClass(cls).reduce((sum,it)=>sum+(Number(it.price)||0), 0);
@@ -2613,6 +2637,8 @@ function migrateDB(){
     changed = true;
   }
   BILL_CATEGORIES.forEach(cat=>{ if(!DB.billItems[cat]){ DB.billItems[cat] = []; changed = true; } });
+  if(!DB.nextBillItems || Array.isArray(DB.nextBillItems)){ DB.nextBillItems = {}; changed = true; }
+  BILL_CATEGORIES.forEach(cat=>{ if(!DB.nextBillItems[cat]){ DB.nextBillItems[cat] = []; changed = true; } });
   if(!DB.presence){ DB.presence = {}; changed = true; }
   if(!DB.idCounters){ DB.idCounters = { STU:0, TCH:0, PAR:0 }; changed = true; }
   if(!DB.vacation){ DB.vacation = { startDate: todayStr(0), weeks: 4 }; changed = true; }
@@ -4781,7 +4807,7 @@ function renderStudentDetail(id){
       }
       body = `
         <div class="stat-grid" style="grid-template-columns:repeat(3,1fr);">
-          <div class="stat-card"><div class="label">Total payable</div><div class="value" style="font-size:20px;">GHS ${payable.toFixed(2)}</div><div class="sub">Bill (GHS ${billTotal.toFixed(2)}) + arrears (GHS ${arrears.toFixed(2)})</div></div>
+          <div class="stat-card"><div class="label">Total payable</div><div class="value" style="font-size:20px;">GHS ${payable.toFixed(2)}</div><div class="sub">Bill (GHS ${billTotal.toFixed(2)}) + brought forward (GHS ${arrears.toFixed(2)})</div></div>
           <div class="stat-card"><div class="label">Paid so far</div><div class="value" style="font-size:20px;">GHS ${paid.toFixed(2)}</div></div>
           <div class="stat-card"><div class="label">Balance</div><div class="value" style="font-size:20px;color:${balance>0?'var(--brick)':'var(--sage)'};">GHS ${balance.toFixed(2)}</div></div>
         </div>
@@ -7030,6 +7056,8 @@ function renderBill(){
   const cat = billSelectedCategory;
   const items = (DB.billItems && DB.billItems[cat]) || [];
   const total = items.reduce((sum,it)=>sum+(Number(it.price)||0), 0);
+  const nextItems = (DB.nextBillItems && DB.nextBillItems[cat]) || [];
+  const nextTotal = nextItems.reduce((sum,it)=>sum+(Number(it.price)||0), 0);
   const categoryStudents = DB.classes
     .filter(c=> billCategoryForClass(c)===cat)
     .flatMap(c=> studentsOf(c.id).map(s=>({ ...s, className:c.name, classObj:c })));
@@ -7063,36 +7091,61 @@ function renderBill(){
           <input type="number" id="new-bill-price" placeholder="Price (GHS)" min="0" step="0.01" style="width:140px;">
           <button class="btn-small brass" onclick="addBillItem()">Add item</button>
         </div>
-        <p style="margin:12px 0 0;font-size:12px;color:var(--slate);">These items print on every ${BILL_CATEGORY_LABELS[cat]} student's report card under "Fees / Bill", along with their own arrears below. Each level keeps its own separate bill.</p>
+        <p style="margin:12px 0 0;font-size:12px;color:var(--slate);">This is the bill students are paying now. Payments below are recorded against it, and whatever a student still owes on it becomes their <b>arrears</b> automatically.</p>
       </div>
     </div>
 
-    <div class="panel"><div class="panel-head"><h3>${BILL_CATEGORY_LABELS[cat]} student arrears (amount owed from before this term)</h3></div>
+    <div class="panel"><div class="panel-head"><h3>${BILL_CATEGORY_LABELS[cat]} bill for next term</h3></div>
       <div class="panel-body" style="padding-top:10px;">
-        <p style="margin:0 0 12px;font-size:12px;color:var(--slate);">Starting a new term? Fill in next term's bill items above first. If a student owes nothing from before, leave (or clear) their arrears at GHS 0.00 — their report card will then show only next term's bill. If they still owe something, tick them below and add it to their arrears — it adds on top of next term's bill on their report card.</p>
+        ${!nextItems.length ? `<p style="margin:0 0 12px;font-size:13px;color:var(--slate);">No next-term items yet — add them on the last day of school${(DB.term && DB.term.vacationDate) ? ' (vacation date: ' + fmtDate(DB.term.vacationDate) + ')' : ''}.</p>` : `
+        <table class="reg">
+          <thead><tr><th>Item</th><th>Price (GHS)</th><th></th></tr></thead>
+          <tbody>
+            ${nextItems.map(it=>`<tr><td>${it.name}</td><td class="mono">${(Number(it.price)||0).toFixed(2)}</td><td><button class="btn-danger" onclick="removeNextBillItem('${cat}','${it.id}')">Remove</button></td></tr>`).join('')}
+            <tr style="font-weight:700;"><td>Total</td><td class="mono">${nextTotal.toFixed(2)}</td><td></td></tr>
+          </tbody>
+        </table>`}
+        <div class="inline-form" style="margin-top:14px;">
+          <input type="text" id="new-next-bill-name" placeholder="e.g. Tuition fee" style="flex:1;min-width:150px;">
+          <input type="number" id="new-next-bill-price" placeholder="Price (GHS)" min="0" step="0.01" style="width:140px;">
+          <button class="btn-small brass" onclick="addNextBillItem()">Add item</button>
+        </div>
+        <p style="margin:12px 0 0;font-size:12px;color:var(--slate);">Enter next term's bill on the last day of school (the vacation date set under Term setup). On every ${BILL_CATEGORY_LABELS[cat]} student's report card the system lists their <b>Arrears</b> (worked out automatically from what they still owe this term), then these items, and adds them up as the <b>Total payable</b>.</p>
+        <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);">
+          <button class="btn-small" onclick="startNextTerm('${cat}')">Start next term for ${BILL_CATEGORY_LABELS[cat]}</button>
+          <span style="font-size:12px;color:var(--slate);margin-left:8px;">When the new term begins: next term's bill becomes the current bill and each student's arrears are carried forward.</span>
+        </div>
+
+      </div>
+    </div>
+
+    <div class="panel"><div class="panel-head"><h3>${BILL_CATEGORY_LABELS[cat]} student arrears</h3></div>
+      <div class="panel-body" style="padding-top:10px;">
+        <p style="margin:0 0 12px;font-size:12px;color:var(--slate);">Arrears are calculated automatically: what each student still owes on this term's bill after their payments. It appears as Arrears on their report card. Only use the Brought forward box for an amount owed from before the system tracked it.</p>
         ${!categoryStudents.length ? `<p style="margin:0;font-size:13px;color:var(--slate);">No students in ${BILL_CATEGORY_LABELS[cat]} yet.</p>` : `
         <table class="reg">
-          <thead><tr><th><input type="checkbox" title="Select all" onchange="toggleAllArrearsSelect(this.checked)"></th><th>Student</th><th>Class</th><th>Arrears (GHS)</th></tr></thead>
+          <thead><tr><th><input type="checkbox" title="Select all" onchange="toggleAllArrearsSelect(this.checked)"></th><th>Student</th><th>Class</th><th>Brought forward (GHS)</th><th>Arrears now (auto)</th></tr></thead>
           <tbody>
             ${categoryStudents.map(s=>`<tr>
               <td><input type="checkbox" class="arrears-sel-cb" id="arrears-sel-${s.id}"></td>
               <td>${s.name}</td><td>${s.className}</td>
               <td><input class="score-input" type="number" min="0" step="0.01" value="${s.arrears||0}" onchange="updateStudentArrears('${s.id}',this.value)"></td>
+              <td class="mono" style="font-weight:700;color:${autoArrearsOf(s)>0?'var(--brick)':'var(--sage)'};">${autoArrearsOf(s).toFixed(2)}</td>
             </tr>`).join('')}
           </tbody>
         </table>
         <div class="inline-form" style="margin-top:14px;gap:10px;flex-wrap:wrap;align-items:center;">
-          <button class="btn-ghost" onclick="clearArrearsForSelected('${cat}')">Clear arrears for selected</button>
+          <button class="btn-ghost" onclick="clearArrearsForSelected('${cat}')">Clear brought forward for selected</button>
           <span style="color:var(--slate);font-size:12.5px;">or</span>
           <input type="number" id="arrears-bulk-amount-${cat}" placeholder="Amount (GHS)" min="0" step="0.01" style="width:140px;">
-          <button class="btn-small brass" onclick="addArrearsForSelected('${cat}')">Add to arrears for selected</button>
+          <button class="btn-small brass" onclick="addArrearsForSelected('${cat}')">Add to brought forward for selected</button>
         </div>`}
       </div>
     </div>
 
     <div class="panel"><div class="panel-head"><h3>${BILL_CATEGORY_LABELS[cat]} fee payments &amp; receipts</h3></div>
       <div class="panel-body" style="padding-top:10px;">
-        <p style="margin:0 0 12px;font-size:12px;color:var(--slate);">Total payable is this level's bill items total plus arrears. Enter the amount paid by the student's parent (in GHS) and click Record — the balance updates automatically and the date &amp; time of payment is logged. You can then print a receipt.</p>
+        <p style="margin:0 0 12px;font-size:12px;color:var(--slate);">Total payable is this term's bill for this level plus any amount brought forward. Enter the amount paid by the student's parent (in GHS) and click Record — the balance updates automatically and the date &amp; time of payment is logged. You can then print a receipt.</p>
         <p style="margin:0 0 12px;font-size:12px;color:var(--slate);">Recording payments for several students at once? Tick each one, enter their amounts, then use <b>"Record &amp; text selected"</b> below the table to log all the payments and send all the guardian SMS messages together.</p>
         ${!categoryStudents.length ? '' : `
         <table class="reg">
@@ -7212,6 +7265,43 @@ async function addBillItem(){
   if(!BILL_CATEGORIES.includes(billSelectedCategory)) billSelectedCategory = 'JHS';
   if(!DB.billItems[billSelectedCategory]) DB.billItems[billSelectedCategory] = [];
   DB.billItems[billSelectedCategory].push({ id:'bill'+Date.now(), name, price });
+  await saveDB();
+  render();
+}
+async function addNextBillItem(){
+  const name = document.getElementById('new-next-bill-name').value.trim();
+  const price = Number(document.getElementById('new-next-bill-price').value);
+  if(!name || !price || price<0) return;
+  if(!BILL_CATEGORIES.includes(billSelectedCategory)) billSelectedCategory = 'JHS';
+  if(!DB.nextBillItems) DB.nextBillItems = {};
+  if(!DB.nextBillItems[billSelectedCategory]) DB.nextBillItems[billSelectedCategory] = [];
+  DB.nextBillItems[billSelectedCategory].push({ id:'nbill'+Date.now(), name, price });
+  await saveDB();
+  render();
+}
+async function removeNextBillItem(category, id){
+  if(!DB.nextBillItems || !DB.nextBillItems[category]) return;
+  DB.nextBillItems[category] = DB.nextBillItems[category].filter(it=>it.id!==id);
+  await saveDB();
+  render();
+}
+/* New term begins: next term's bill becomes the current bill; what each student still owes is carried
+   forward as their brought-forward amount, and their payments so far are filed away (kept in paymentHistory). */
+async function startNextTerm(category){
+  if(!isBillAccess() && session.role!=='Admin') return;
+  const next = (DB.nextBillItems && DB.nextBillItems[category]) || [];
+  if(!next.length){ alert('Add next term\'s bill items first.'); return; }
+  const students = DB.classes.filter(c=>billCategoryForClass(c)===category).flatMap(c=>studentsOf(c.id));
+  if(!confirm(`Start the new term for ${BILL_CATEGORY_LABELS[category]}? Next term's bill becomes the current bill, and each of the ${students.length} student(s)' unpaid balance is carried forward as arrears. This cannot be undone.`)) return;
+  students.forEach(st=>{
+    const owed = autoArrearsOf(st);
+    if((st.payments||[]).length){ st.paymentHistory = (st.paymentHistory||[]).concat(st.payments); }
+    st.payments = [];
+    st.arrears = owed;
+  });
+  DB.billItems[category] = next.map(it=>({ id:'bill'+it.id, name:it.name, price:it.price }));
+  DB.nextBillItems[category] = [];
+  logAudit('New term started', `${BILL_CATEGORY_LABELS[category]} bill rolled over; arrears carried forward.`);
   await saveDB();
   render();
 }
@@ -7342,7 +7432,7 @@ function buildFeeReceiptHTML(studentId, paymentId){
         <thead><tr><th>Description</th><th>Amount (GHS)</th></tr></thead>
         <tbody>
           <tr><td>Amount paid</td><td class="mono">${payment.amount.toFixed(2)}</td></tr>
-          <tr><td>Total payable (this term + arrears)</td><td class="mono">${payable.toFixed(2)}</td></tr>
+          <tr><td>Total payable (this term + brought forward)</td><td class="mono">${payable.toFixed(2)}</td></tr>
           <tr style="font-weight:700;"><td>Balance remaining</td><td class="mono">${balanceAfter.toFixed(2)}</td></tr>
         </tbody>
       </table>
@@ -7916,12 +8006,12 @@ function renderParentPortal(){
           <div class="fee-icon">${balanceDue>0?'&#9888;':'&#10003;'}</div>
           <div class="fee-label">${balanceDue>0?'Amount owing':'All fees settled'}</div>
           <div class="fee-amount">GHS ${balanceDue.toFixed(2)}</div>
-          <div class="fee-note">${arrears?'Includes GHS '+arrears.toFixed(2)+' arrears from before this term':'This term' + String.fromCharCode(8217) + 's fees'}${paidSoFar?' · GHS '+paidSoFar.toFixed(2)+' paid so far':''}</div>
+          <div class="fee-note">${arrears?'Includes GHS '+arrears.toFixed(2)+' brought forward':'This term' + String.fromCharCode(8217) + 's fees'}${paidSoFar?' · GHS '+paidSoFar.toFixed(2)+' paid so far':''}</div>
         </div>
         ${billItemsForClass(cls).length || arrears || paidSoFar ? `
         <div style="margin-top:14px;">
           ${billItemsForClass(cls).map(it=>`<div class="fee-item-row"><span>${it.name}</span><span class="mono">GHS ${(Number(it.price)||0).toFixed(2)}</span></div>`).join('')}
-          ${arrears ? `<div class="fee-item-row"><span>Arrears b/f</span><span class="mono">GHS ${arrears.toFixed(2)}</span></div>` : ''}
+          ${arrears ? `<div class="fee-item-row"><span>Brought forward</span><span class="mono">GHS ${arrears.toFixed(2)}</span></div>` : ''}
           <div class="fee-item-row" style="font-weight:700;border-top:1.5px solid var(--line);"><span>Total payable</span><span class="mono">GHS ${payable.toFixed(2)}</span></div>
           ${paidSoFar ? `<div class="fee-item-row"><span>Paid so far</span><span class="mono">GHS ${paidSoFar.toFixed(2)}</span></div>` : ''}
           <div class="fee-item-row" style="font-weight:700;"><span>Balance due</span><span class="mono">GHS ${balanceDue.toFixed(2)}</span></div>
@@ -8533,13 +8623,11 @@ function buildReportCardHTML(studentId){
   const photoHTML = s.photo
     ? `<img src="${s.photo}" loading="eager" decoding="sync" style="width:64px;height:64px;border-radius:50%;object-fit:cover;border:1px solid var(--line);">`
     : `<div class="avatar" style="width:64px;height:64px;background:var(--ink);color:var(--brass-soft);">${s.name.split(' ').map(w=>w[0]).slice(0,2).join('')}</div>`;
-  const billTotal = billTotalForClass(cls);
-  const arrears = Number(s.arrears)||0;
-  const payable = billTotal + arrears;
-  const paidSoFar = (s.payments||[]).reduce((sum,p)=>sum+(Number(p.amount)||0), 0);
-  const balanceDue = Math.max(0, payable - paidSoFar);
+  const nextItems = nextBillItemsForClass(cls);
+  const arrears = autoArrearsOf(s);
+  const payable = nextBillTotalForClass(cls) + arrears;
   return `
-    <div class="rc-page">
+    <div class="rc-page"><div class="rc-fit" style="display:flow-root;transform-origin:top left;">
       <div class="rc-head">
         <div class="crest">${DB.school.crest ? `<img src="${DB.school.crest}">` : `<span>${schoolInitials(DB.school.name)}</span>`}</div>
         <div><h2>${DB.school.name}</h2><p>Student Report Card — ${termLabel}</p></div>
@@ -8584,15 +8672,13 @@ function buildReportCardHTML(studentId){
         <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.05em;color:var(--slate);font-weight:600;margin-bottom:4px;">Teacher's remarks</div>
         <div style="font-size:13px;">${s.remark || '—'}</div>
       </div></div>
-      ${billItemsForClass(cls).length || arrears ? `
-      <table class="rc-table" style="margin-top:0;">
-        <thead><tr><th colspan="2">Fees / Bill</th></tr></thead>
+      ${nextItems.length || arrears ? `
+      <table class="rc-table rc-fees" style="margin-top:0;">
+        <thead><tr><th colspan="2">Bill for Next Term${DB.term && DB.term.reopeningDate ? ' (reopening ' + fmtDateLong(DB.term.reopeningDate) + ')' : ''}</th></tr></thead>
         <tbody>
-          ${billItemsForClass(cls).map(it=>`<tr><td>${it.name}</td><td class="mono">GHS ${(Number(it.price)||0).toFixed(2)}</td></tr>`).join('')}
-          ${arrears ? `<tr><td>Arrears b/f</td><td class="mono">GHS ${arrears.toFixed(2)}</td></tr>` : ''}
+          ${arrears ? `<tr><td>Arrears</td><td class="mono">GHS ${arrears.toFixed(2)}</td></tr>` : ''}
+          ${nextItems.map(it=>`<tr><td>${it.name}</td><td class="mono">GHS ${(Number(it.price)||0).toFixed(2)}</td></tr>`).join('')}
           <tr style="font-weight:700;"><td>Total payable</td><td class="mono">GHS ${payable.toFixed(2)}</td></tr>
-          ${paidSoFar ? `<tr><td>Paid so far</td><td class="mono">GHS ${paidSoFar.toFixed(2)}</td></tr>` : ''}
-          <tr style="font-weight:700;"><td>Balance due</td><td class="mono">GHS ${balanceDue.toFixed(2)}</td></tr>
         </tbody>
       </table>` : ''}
       <div class="rc-sign no-lines">
@@ -8605,7 +8691,7 @@ function buildReportCardHTML(studentId){
           Head Teacher
         </div>
       </div>
-    </div>
+    </div></div>
   `;
 }
 /* Photos, crests and signatures are embedded images. The browser decodes them a moment after they are
@@ -8622,7 +8708,28 @@ function setPrintPage(css){
 }
 function clearPrintPage(){ const st = document.getElementById('print-page-style'); if(st) st.remove(); }
 window.addEventListener('afterprint', clearPrintPage);
-async function printWhenImagesReady(pageCss){
+/* Scales any report card whose content is taller than one A4 page down until it fits, so a card can
+   never spill onto a second sheet (many bill items, long remarks, lots of subjects). Cards that already
+   fit are left at full size. Display-only: no data is read or changed. */
+function fitReportCardsToPage(){
+  const area = document.getElementById('print-area');
+  if(!area) return;
+  const prevStyle = area.getAttribute('style');
+  area.style.cssText = 'display:block;position:absolute;left:-99999px;top:0;width:210mm;';
+  const mm = 96/25.4;
+  const availH = 267*mm;              // 296mm page - 26mm padding, minus a small safety margin
+  area.querySelectorAll('.rc-page .rc-fit').forEach(el=>{
+    el.style.transform = ''; el.style.marginLeft = ''; el.style.width = '182mm';
+    const h = el.scrollHeight;
+    if(h > availH){
+      const k = Math.max(0.45, availH / h);
+      el.style.transform = 'scale(' + k + ')';
+      el.style.marginLeft = (182 * (1 - k) / 2) + 'mm';
+    }
+  });
+  if(prevStyle === null) area.removeAttribute('style'); else area.setAttribute('style', prevStyle);
+}
+async function printWhenImagesReady(pageCss, beforePrint){
   setPrintPage(pageCss || '@page{ size:A4 portrait; margin:0; }');
   const imgs = Array.from(document.querySelectorAll('#print-area img'));
   const ready = Promise.all(imgs.map(img=>{
@@ -8632,16 +8739,17 @@ async function printWhenImagesReady(pageCss){
   }));
   await Promise.race([ready, new Promise(res=>setTimeout(res, 15000))]);
   await new Promise(res=>requestAnimationFrame(()=>requestAnimationFrame(res)));
+  if(beforePrint){ try{ beforePrint(); }catch(e){} }
   window.print();
 }
 function printReportCard(studentId){
   document.getElementById('print-area').innerHTML = buildReportCardHTML(studentId);
-  printWhenImagesReady();
+  printWhenImagesReady(null, fitReportCardsToPage);
 }
 function printClassReportCards(studentIds){
   const ids = typeof studentIds === 'string' ? JSON.parse(studentIds) : studentIds;
   document.getElementById('print-area').innerHTML = ids.map(id=>buildReportCardHTML(id)).join('');
-  printWhenImagesReady();
+  printWhenImagesReady(null, fitReportCardsToPage);
 }
 /* IT admin only: every active (non-graduated) student in the whole school, in one print job —
    not just whatever class/filter happens to be selected on screen. Choosing "Save as PDF" in the
