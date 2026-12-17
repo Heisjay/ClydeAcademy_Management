@@ -7168,15 +7168,16 @@ function renderBill(){
 
     <div class="panel"><div class="panel-head"><h3>${BILL_CATEGORY_LABELS[cat]} student arrears</h3></div>
       <div class="panel-body" style="padding-top:10px;">
-        <p style="margin:0 0 12px;font-size:12px;color:var(--slate);">Arrears are calculated automatically: what each student still owes on this term's bill after their payments. It appears as Arrears on their report card. Only use the Brought forward box for an amount owed from before the system tracked it.</p>
+        <p style="margin:0 0 12px;font-size:12px;color:var(--slate);">Arrears are calculated automatically: what each student still owes on this term's bill after their payments. It appears as Arrears on their report card. Type any amount a student owes from before in the Enter arrears box; it is added to what they still owe this term.</p>
         ${!categoryStudents.length ? `<p style="margin:0;font-size:13px;color:var(--slate);">No students in ${BILL_CATEGORY_LABELS[cat]} yet.</p>` : `
+        <input type="text" placeholder="Search a student's name…" oninput="filterRowsByName(this.value,'arr-row')" style="width:100%;max-width:320px;margin-bottom:10px;">
         <table class="reg">
-          <thead><tr><th><input type="checkbox" title="Select all" onchange="toggleAllArrearsSelect(this.checked)"></th><th>Student</th><th>Class</th><th>Brought forward (GHS)</th><th>Arrears now (auto)</th></tr></thead>
+          <thead><tr><th><input type="checkbox" title="Select all" onchange="toggleAllArrearsSelect(this.checked)"></th><th>Student</th><th>Class</th><th>Enter arrears (GHS)</th><th>Arrears now (auto)</th></tr></thead>
           <tbody>
-            ${categoryStudents.map(s=>`<tr>
+            ${categoryStudents.map(s=>`<tr class="arr-row" data-name="${String(s.name).toLowerCase().replace(/"/g,'')}">
               <td><input type="checkbox" class="arrears-sel-cb" id="arrears-sel-${s.id}"></td>
               <td>${s.name}</td><td>${s.className}</td>
-              <td><input class="score-input" type="number" min="0" step="0.01" value="${s.arrears||0}" onchange="updateStudentArrears('${s.id}',this.value)"></td>
+              <td><input class="score-input" type="number" min="0" step="0.01" style="width:120px;" value="${s.arrears||0}" onchange="updateStudentArrears('${s.id}',this.value)"></td>
               <td class="mono" style="font-weight:700;color:${autoArrearsOf(s)>0?'var(--brick)':'var(--sage)'};">${autoArrearsOf(s).toFixed(2)}</td>
             </tr>`).join('')}
           </tbody>
@@ -7195,6 +7196,7 @@ function renderBill(){
         <p style="margin:0 0 12px;font-size:12px;color:var(--slate);">Total payable is this term's bill for this level plus any amount brought forward. Enter the amount paid by the student's parent (in GHS) and click Record — the balance updates automatically and the date &amp; time of payment is logged. You can then print a receipt.</p>
         <p style="margin:0 0 12px;font-size:12px;color:var(--slate);">Recording payments for several students at once? Tick each one, enter their amounts, then use <b>"Record &amp; text selected"</b> below the table to log all the payments and send all the guardian SMS messages together.</p>
         ${!categoryStudents.length ? '' : `
+        <input type="text" placeholder="Search a student's name…" oninput="filterRowsByName(this.value,'pay-row')" style="width:100%;max-width:320px;margin-bottom:10px;">
         <table class="reg">
           <thead><tr><th><input type="checkbox" title="Select all" onchange="toggleAllBulkSelect(this.checked)"></th><th>Student</th><th>Class</th><th>Total payable</th><th>Paid so far</th><th>Balance</th><th>Record payment (GHS)</th><th>Receipt</th><th>Guardian SMS</th></tr></thead>
           <tbody>
@@ -7213,7 +7215,7 @@ function renderBill(){
                   smsCell = `<button class="btn-small" title="${(lastPayment.smsError||'').replace(/"/g,'&quot;')}" onclick="resendFeeSMS('${s.id}','${lastPayment.id}')">Resend SMS</button>`;
                 }
               }
-              return `<tr>
+              return `<tr class="pay-row" data-name="${String(s.name).toLowerCase().replace(/"/g,'')}">
                 <td><input type="checkbox" class="bulk-sel-cb" id="bulk-sel-${s.id}"></td>
                 <td>${s.name}</td>
                 <td>${s.className}</td>
@@ -7314,6 +7316,10 @@ async function addBillItem(){
   DB.billItems[billSelectedCategory].push({ id:'bill'+Date.now(), name, price });
   await saveDB();
   render();
+}
+function filterRowsByName(q, rowClass){
+  q = String(q||'').trim().toLowerCase();
+  document.querySelectorAll('.'+rowClass).forEach(r=>{ r.style.display = (!q || (r.dataset.name||'').includes(q)) ? '' : 'none'; });
 }
 function filterNbRows(q){
   q = String(q||'').trim().toLowerCase();
