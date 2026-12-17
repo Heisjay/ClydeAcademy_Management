@@ -4362,6 +4362,7 @@ function renderStudents(){
         ${session.role==='Admin' ? `<option value="graduated" ${studentFilter.classId==='graduated'?'selected':''}>Graduated</option>` : ''}
       </select>` : ''}
       ${list.length ? `<button class="btn-ghost" onclick='printClassReportCards(${JSON.stringify(list.map(s=>s.id))})'>Print report cards</button>` : ''}
+      ${session.role==='Admin' ? `<button class="btn-ghost" title="Every active student, school-wide, as one print job — choose &quot;Save as PDF&quot; in the print dialog to get one PDF file." onclick="downloadAllReportCardsPDF()">Download ALL report cards (1 PDF)</button>` : ''}
       <label style="display:flex;align-items:center;gap:5px;font-size:12.5px;color:var(--slate);margin-left:4px;">
         <input type="checkbox" ${studentFilter.incompleteOnly?'checked':''} onchange="studentFilter.incompleteOnly=this.checked; render()">
         Incomplete profiles only
@@ -7067,16 +7068,24 @@ function renderBill(){
 
     <div class="panel"><div class="panel-head"><h3>${BILL_CATEGORY_LABELS[cat]} student arrears (amount owed from before this term)</h3></div>
       <div class="panel-body" style="padding-top:10px;">
+        <p style="margin:0 0 12px;font-size:12px;color:var(--slate);">Starting a new term? Fill in next term's bill items above first. If a student owes nothing from before, leave (or clear) their arrears at GHS 0.00 — their report card will then show only next term's bill. If they still owe something, tick them below and add it to their arrears — it adds on top of next term's bill on their report card.</p>
         ${!categoryStudents.length ? `<p style="margin:0;font-size:13px;color:var(--slate);">No students in ${BILL_CATEGORY_LABELS[cat]} yet.</p>` : `
         <table class="reg">
-          <thead><tr><th>Student</th><th>Class</th><th>Arrears (GHS)</th></tr></thead>
+          <thead><tr><th><input type="checkbox" title="Select all" onchange="toggleAllArrearsSelect(this.checked)"></th><th>Student</th><th>Class</th><th>Arrears (GHS)</th></tr></thead>
           <tbody>
             ${categoryStudents.map(s=>`<tr>
+              <td><input type="checkbox" class="arrears-sel-cb" id="arrears-sel-${s.id}"></td>
               <td>${s.name}</td><td>${s.className}</td>
               <td><input class="score-input" type="number" min="0" step="0.01" value="${s.arrears||0}" onchange="updateStudentArrears('${s.id}',this.value)"></td>
             </tr>`).join('')}
           </tbody>
-        </table>`}
+        </table>
+        <div class="inline-form" style="margin-top:14px;gap:10px;flex-wrap:wrap;align-items:center;">
+          <button class="btn-ghost" onclick="clearArrearsForSelected('${cat}')">Clear arrears for selected</button>
+          <span style="color:var(--slate);font-size:12.5px;">or</span>
+          <input type="number" id="arrears-bulk-amount-${cat}" placeholder="Amount (GHS)" min="0" step="0.01" style="width:140px;">
+          <button class="btn-small brass" onclick="addArrearsForSelected('${cat}')">Add to arrears for selected</button>
+        </div>`}
       </div>
     </div>
 
@@ -7216,6 +7225,47 @@ async function updateStudentArrears(studentId, val){
   if(!s) return;
   s.arrears = Math.max(0, Number(val)||0);
   await saveDB();
+}
+function toggleAllArrearsSelect(checked){
+  document.querySelectorAll('.arrears-sel-cb').forEach(cb=>{ cb.checked = checked; });
+}
+/* The two bulk choices for setting up a new term's arrears: wipe them to zero (so only next
+   term's bill items show on the report card), or add an amount on top of whatever a student
+   already owes (so it carries forward alongside next term's bill). Tick "select all" first to
+   apply either one to the whole category at once — that's "clear all" / "add to all". */
+async function clearArrearsForSelected(category){
+  if(!isBillAccess()) return;
+  const categoryStudents = DB.classes
+    .filter(c=> billCategoryForClass(c)===category)
+    .flatMap(c=> studentsOf(c.id));
+  const selected = categoryStudents.filter(s=>{
+    const cb = document.getElementById('arrears-sel-'+s.id);
+    return cb && cb.checked;
+  });
+  if(!selected.length){ alert('Tick the checkbox next to each student first (or tick the header checkbox to select everyone).'); return; }
+  if(!confirm(`Clear arrears for ${selected.length} student(s)? Their report card will then only show next term's bill.`)) return;
+  selected.forEach(s=>{ s.arrears = 0; });
+  await saveDB();
+  render();
+}
+async function addArrearsForSelected(category){
+  if(!isBillAccess()) return;
+  const input = document.getElementById('arrears-bulk-amount-'+category);
+  const amount = Number(input && input.value);
+  if(!amount || amount <= 0){ alert('Enter a valid amount in GHS to add.'); return; }
+  const categoryStudents = DB.classes
+    .filter(c=> billCategoryForClass(c)===category)
+    .flatMap(c=> studentsOf(c.id));
+  const selected = categoryStudents.filter(s=>{
+    const cb = document.getElementById('arrears-sel-'+s.id);
+    return cb && cb.checked;
+  });
+  if(!selected.length){ alert('Tick the checkbox next to each student first (or tick the header checkbox to select everyone).'); return; }
+  if(!confirm(`Add GHS ${amount.toFixed(2)} to arrears for ${selected.length} student(s)? It will appear on their report card on top of next term's bill.`)) return;
+  selected.forEach(s=>{ s.arrears = Math.max(0, (Number(s.arrears)||0) + amount); });
+  await saveDB();
+  input.value = '';
+  render();
 }
 async function recordFeePayment(studentId){
   const s = studentById(studentId);
@@ -8591,6 +8641,16 @@ function printClassReportCards(studentIds){
   const ids = typeof studentIds === 'string' ? JSON.parse(studentIds) : studentIds;
   document.getElementById('print-area').innerHTML = ids.map(id=>buildReportCardHTML(id)).join('');
   printWhenImagesReady();
+}
+/* IT admin only: every active (non-graduated) student in the whole school, in one print job —
+   not just whatever class/filter happens to be selected on screen. Choosing "Save as PDF" in the
+   print dialog that opens turns this into a single PDF file holding every report card. */
+function downloadAllReportCardsPDF(){
+  if(session.role!=='Admin') return;
+  const ids = DB.students.filter(s=>!s.graduated).map(s=>s.id);
+  if(!ids.length){ alert('There are no active students to print report cards for.'); return; }
+  if(!confirm(`This will open the print dialog with all ${ids.length} active students' report cards. Choose "Save as PDF" there to get one PDF file. Continue?`)) return;
+  printClassReportCards(ids);
 }
 
 
