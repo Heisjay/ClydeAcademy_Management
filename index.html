@@ -2056,8 +2056,52 @@ async function dsRestoreCloud(id){
    ({ 'YYYY-MM-DD': { name, by, byName, at } }), created only when the first holiday is marked. A holiday is
    not a school day: no register is taken, it isn't counted in attendance percentages, and it never shows up
    as a "missed" register. Attendance already entered on that date is kept, just ignored. */
-function holidayInfo(d){ return (DB.holidays && DB.holidays[d]) || null; }
+/* Vacation (school closed between terms). Two ways a date becomes "vacation", both treated exactly like a holiday
+   (no register, not counted in attendance, never flagged as missed):
+   1) AUTOMATIC: every weekday after the term's vacation date (or, if none is set, the last Friday of the term)
+      up to - but not including - the reopening date. Not applied while the admin has System status on
+      "Vacation classes in session", because school is open then.
+   2) MANUAL: the "On vacation" button on the Attendance page records DB.manualVacation = { from, to, by, byName,
+      at } (open-ended until someone presses "Back from vacation"), for when the dates were never set. */
+function autoVacationWindow(){
+  if(DB.systemStatus==='vacation') return null;
+  const t = DB.term || {};
+  if(!t.startDate) return null;
+  let from = t.vacationDate || '';
+  if(!from && t.weeks) from = termEndFridayOf(t.startDate, t.weeks);
+  if(!from) return null;
+  return { from, to: t.reopeningDate || '' };
+}
+function vacationInfo(d){
+  const m = DB.manualVacation;
+  if(m && m.from && d>=m.from && (!m.to || d<=m.to)) return { name:'Vacation', vacation:true, manual:true, by:m.by, byName:m.byName, at:m.at };
+  const w = autoVacationWindow();
+  if(w && d>w.from && (!w.to || d<w.to)) return { name:'Vacation', vacation:true, manual:false };
+  return null;
+}
+function holidayInfo(d){ return (DB.holidays && DB.holidays[d]) || vacationInfo(d) || null; }
 function isHoliday(d){ return !!holidayInfo(d); }
+function isVacation(d){ return !(DB.holidays && DB.holidays[d]) && !!vacationInfo(d); }
+async function startManualVacation(date){
+  date = date || todayStr(0);
+  if(isWeekendDate(date)) date = lastWeekdayOnOrBefore(date);
+  if(!confirm(`Tell the system the school is on vacation from ${fmtDate(date)}?\n\nNo register will be taken, it won't count in attendance, and nobody will be flagged for missing it. Press "Back from vacation" when school resumes.`)) return;
+  DB.manualVacation = { from: date, to: null, by: session.username, byName: session.name, at: Date.now() };
+  logAudit('Vacation started', `School marked as on vacation from ${fmtDate(date)}.`);
+  await saveDB();
+  render();
+}
+async function endManualVacation(){
+  const m = DB.manualVacation;
+  if(!m || m.to) return;
+  const today = todayStr(0);
+  if(!confirm('Is school back from vacation? Registers will open again from today.')) return;
+  const last = addDays(today, -1);
+  if(last < m.from) DB.manualVacation = null; else DB.manualVacation.to = last;
+  logAudit('Vacation ended', `School resumed on ${fmtDate(today)}.`);
+  await saveDB();
+  render();
+}
 async function setHoliday(date){
   if(isWeekendDate(date)){ alert('That is already a weekend.'); return; }
   const raw = prompt('What is the holiday? (for example: Independence Day)', 'Public holiday');
@@ -2073,7 +2117,7 @@ async function setHoliday(date){
 }
 async function removeHoliday(date){
   const h = holidayInfo(date);
-  if(!h) return;
+  if(!h || h.vacation) return;
   if(midtermBatch(date).length && session.role!=='Admin'){ alert('Only the administrator can remove a mid-term break day.'); return; }
   if(!confirm(`Remove the holiday on ${fmtDate(date)} (${h.name})? The register for that day will open again.`)) return;
   delete DB.holidays[date];
@@ -2083,7 +2127,7 @@ async function removeHoliday(date){
 }
 function midtermBatch(date){
   const h = holidayInfo(date);
-  if(!h || !h.at) return [];
+  if(!h || h.vacation || !h.at || !DB.holidays) return [];
   const ds = Object.keys(DB.holidays).filter(k=>DB.holidays[k].at===h.at).sort();
   return ds.length>1 ? ds : [];
 }
@@ -4312,7 +4356,7 @@ function renderDashboard(){
       activity.push({ text: `${c.name} register taken for today — ${absentees.length ? absentees.length+' absent' : 'full attendance'}`, kind: absentees.length ? 'absent' : 'present' });
     }
   });
-  if(isHoliday(todayStr(0))){ activity.length = 0; activity.push({ text:`Holiday today — ${holidayInfo(todayStr(0)).name}. No register is needed.`, kind:'present' }); }
+  if(isHoliday(todayStr(0))){ activity.length = 0; activity.push({ text: isVacation(todayStr(0)) ? 'School is on vacation. No register is needed.' : `Holiday today — ${holidayInfo(todayStr(0)).name}. No register is needed.`, kind:'present' }); }
   else if(!activity.length) activity.push({text:'No register entries yet for today.', kind:'present'});
 
   return `
@@ -5476,6 +5520,7 @@ function renderAttendance(){
       <button class="btn-small" onclick="stepAttendanceDay(1)" ${view.date>=todayStr(0)?'disabled style="opacity:.45;cursor:not-allowed;"':''} title="Next school day">Next day &rarr;</button>
       ${!isHoliday(view.date) && view.date<=todayStr(0) && roster.length ? `<button class="btn-small brass" onclick="markAllPresent('${cls.id}','${view.date}')">&#10003; All present</button>` : ''}
       ${isHoliday(view.date) ? '' : `<button class="btn-small" onclick="setHoliday('${view.date}')">&#127881; Mark as holiday</button>`}
+      ${(DB.manualVacation && DB.manualVacation.from && !DB.manualVacation.to) ? `<button class="btn-small brass" onclick="endManualVacation()">&#127958; Back from vacation</button>` : (isVacation(view.date) ? '' : `<button class="btn-small" onclick="startManualVacation('${view.date}')">&#127958; On vacation</button>`)}
       ${session.role==='Admin' ? `<button class="btn-small" onclick="view.midOpen=!view.midOpen; view.midFrom=view.midFrom||view.date; view.midTo=view.midTo||view.date; render()">&#128197; Mid-term break</button>` : ''}
       ${roster.some(s=>rec[s.id]==='absent') ? `<button class="btn-small" onclick="textAbsentParents('${cls.id}','${view.date}')">Text parents of absent (${roster.filter(s=>rec[s.id]==='absent').length})</button>` : ''}
     </div>
@@ -5491,11 +5536,15 @@ function renderAttendance(){
     ${advanceRegistersPanel(classes)}
     ${attendanceCalendarHTML(cls.id)}
     ${missedDaysPanel(cls.id)}
-    ${isHoliday(view.date) ? (()=>{ const h = holidayInfo(view.date); return `<div class="panel" style="border-color:var(--brass);background:#FBF3DC;"><div class="panel-body" style="padding:18px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+    ${isVacation(view.date) ? (()=>{ const h = holidayInfo(view.date); const w = autoVacationWindow(); return `<div class="panel" style="border-color:var(--brass);background:#FBF3DC;"><div class="panel-body" style="padding:18px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+        <span style="font-size:30px;">&#127958;</span>
+        <div style="flex:1;min-width:200px;"><div style="font-weight:700;font-size:16px;">School is on vacation</div>
+          <div style="font-size:12.5px;color:var(--slate);">${h.manual ? `Marked${h.byName?` by <b>${h.byName}</b>`:''}.` : `The term has ended${w&&w.to?` and school reopens on <b>${fmtDate(w.to)}</b>`:''}.`} No register is taken, and these days aren't counted in attendance.</div></div>
+        ${h.manual ? ((DB.manualVacation && !DB.manualVacation.to) ? `<button class="btn-ghost" onclick="endManualVacation()">Back from vacation</button>` : '') : `<span style="font-size:12px;color:var(--slate);">${session.role==='Admin' ? 'Change the vacation / reopening dates in Term setup.' : 'Set automatically from the term dates.'}</span>`}</div></div>`; })() : (isHoliday(view.date) ? (()=>{ const h = holidayInfo(view.date); return `<div class="panel" style="border-color:var(--brass);background:#FBF3DC;"><div class="panel-body" style="padding:18px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
         <span style="font-size:30px;">&#127881;</span>
         <div style="flex:1;min-width:200px;"><div style="font-weight:700;font-size:16px;">Holiday — ${h.name}</div>
           <div style="font-size:12.5px;color:var(--slate);">${fmtDate(view.date)} is a school holiday${h.byName?`, marked by <b>${h.byName}</b>`:''}. No register is taken, and the day isn't counted in attendance.</div></div>
-        ${midtermBatch(view.date).length ? (session.role==='Admin' ? `<button class="btn-ghost" onclick="removeHoliday('${view.date}')">Remove this day</button><button class="btn-ghost" onclick="removeMidtermBreak('${view.date}')">Remove whole break</button>` : `<span style="font-size:12px;color:var(--slate);">Only the administrator can change the mid-term break.</span>`) : `<button class="btn-ghost" onclick="removeHoliday('${view.date}')">Remove holiday</button>`}</div></div>`; })() : ''}
+        ${midtermBatch(view.date).length ? (session.role==='Admin' ? `<button class="btn-ghost" onclick="removeHoliday('${view.date}')">Remove this day</button><button class="btn-ghost" onclick="removeMidtermBreak('${view.date}')">Remove whole break</button>` : `<span style="font-size:12px;color:var(--slate);">Only the administrator can change the mid-term break.</span>`) : `<button class="btn-ghost" onclick="removeHoliday('${view.date}')">Remove holiday</button>`}</div></div>`; })() : '')}
     ${isHoliday(view.date) ? '' : (()=>{
       // Has a register already been entered for this class on this date, and by whom?
       const taken = Object.keys(rec).length>0;
@@ -5550,7 +5599,7 @@ function attendanceCalendarHTML(classId){
     const weekend = isWeekendDate(d);
     let bg='#EEF0F4', fg='var(--slate)', tip='';
     if(weekend){ tip='Weekend'; }
-    else if(isHoliday(d)){ bg='#F4EAD2'; fg='#8a6a1c'; tip='Holiday'; }
+    else if(isHoliday(d)){ bg='#F4EAD2'; fg='#8a6a1c'; tip=isVacation(d)?'Vacation':'Holiday'; }
     else if(taken){ bg='var(--sage-soft)'; fg='#2f6b47'; tip='Register taken'; marked++; }
     else if(d<=today && d>=termStart && statusOnDate(d)!=='inactive'){ bg='#FBEAE8'; fg='var(--brick)'; tip='Not marked'; }
     else { tip = d>today ? 'Upcoming' : ''; }
@@ -5565,7 +5614,7 @@ function attendanceCalendarHTML(classId){
       <button class="btn-small" onclick="stepCalMonth(1)">&rarr;</button>
     </div>
     <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:5px;">${heads}${cells}</div>
-    <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px;">${legend('var(--sage-soft)','Marked')}${legend('#FBEAE8','Not marked')}${legend('#F4EAD2','Holiday')}${legend('#EEF0F4','Weekend / other')}</div>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px;">${legend('var(--sage-soft)','Marked')}${legend('#FBEAE8','Not marked')}${legend('#F4EAD2','Holiday / vacation')}${legend('#EEF0F4','Weekend / other')}</div>
   </div></div>`;
 }
 function stepCalMonth(dir){
@@ -5627,7 +5676,7 @@ function stepAttendanceDay(dir){
 async function markAttendance(classId, date, studentId, status){
   if(date > todayStr(0)){ alert('This day has not come yet — the register can only be marked on the day itself (or later). Registers cannot be marked in advance.'); return; }
   if(isWeekendDate(date)){ alert('Attendance is not taken on weekends.'); return; }
-  if(isHoliday(date)){ alert('This date is marked as a holiday — no register is taken.'); return; }
+  if(isHoliday(date)){ alert(isVacation(date) ? 'School is on vacation on this date — no register is taken.' : 'This date is marked as a holiday — no register is taken.'); return; }
   if(!DB.attendance[classId]) DB.attendance[classId] = {};
   if(!DB.attendance[classId][date]) DB.attendance[classId][date] = {};
   DB.attendance[classId][date][studentId] = status;
